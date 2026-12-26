@@ -1,12 +1,16 @@
 """The API. Run it with: uvicorn app.main:app"""
-from contextlib import asynccontextmanager
+import os
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import auth, documents, storage
-from app.config import jwt_secret
+from app import auth, chat, documents, search, storage, worker
+from app.config import jwt_secret, required
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
 from app.limits import BodyLimit
@@ -18,20 +22,36 @@ async def lifespan(app: FastAPI):
     set_up_logging()
     jwt_secret()  # stop now if it's missing, not at the first sign-in
     storage.bucket()
+    required("GEMINI_API_KEY")
     with SessionLocal() as db:
         problem = problem_with_database(db)
     if problem:
         raise RuntimeError(problem)
     log.info("started")
-    yield
+    with worker.in_background() if os.getenv("RUN_WORKER") == "true" else nullcontext():
+        yield
 
 
-app = FastAPI(title="Enterprise Knowledge Intelligence System", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Enterprise Knowledge Intelligence System", version="0.3.0", lifespan=lifespan)
 app.add_middleware(BodyLimit)
 app.add_middleware(RequestLog)  # added last, so it also covers what BodyLimit refuses
 add_error_handlers(app)
 app.include_router(auth.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
+app.include_router(search.router, prefix="/v1")
+app.include_router(chat.router, prefix="/v1")
+
+WEB = Path(__file__).parent / "web"
+app.mount("/web", StaticFiles(directory=WEB), name="web")
+
+
+@app.get("/", include_in_schema=False)
+def page() -> FileResponse:
+    # Only our own scripts may run, so text from someone's document can't.
+    return FileResponse(WEB / "index.html", headers={
+        "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache",
+    })
 
 
 @app.get("/healthz", tags=["health"])

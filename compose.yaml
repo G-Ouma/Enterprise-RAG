@@ -57,6 +57,7 @@ services:
       <<: *storage
       DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env, see .env.example}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:

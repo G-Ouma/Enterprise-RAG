@@ -8,7 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select, text, update
 
-from app import embeddings, extract, limits, storage, worker
+from app import ai, extract, limits, storage, worker
 from app.db import organisation_session
 from app.models import Chunk, Document, IngestionJob
 from tests import files
@@ -196,7 +196,7 @@ def test_processing_again_replaces_the_chunks(api, acme, work):
 def test_a_document_that_worked_stays_ready_when_processing_again_fails(api, acme, work, gemini):
     document_id = acme.upload(api, "a.pdf", SIMPLE).json()["document_id"]
     work()
-    gemini.error = embeddings.EmbeddingRefused("400")
+    gemini.error = ai.AIRefused("400")
     api.post(f"/v1/documents/{document_id}/reprocess", headers=acme.headers)
     work()
     status = acme.status(api, document_id)
@@ -230,7 +230,7 @@ def test_when_storage_is_down_nothing_is_half_deleted(api, acme, monkeypatch):
 
 def test_a_busy_gemini_is_retried_three_times(api, acme, work, gemini):
     document_id = acme.upload(api, "a.pdf", SIMPLE).json()["document_id"]
-    gemini.error = embeddings.EmbeddingUnavailable()
+    gemini.error = ai.AIUnavailable()
     work()
     status = acme.status(api, document_id)
     assert (status["status"], status["attempts"], status["error"]["code"]) == ("queued", 1, "embedding_unavailable")
@@ -280,7 +280,7 @@ def test_a_document_deleted_while_it_is_processed_leaves_nothing(api, acme, gemi
         assert api.delete(f"/v1/documents/{document_id}", headers=acme.headers).status_code == 204
         return real(texts, title)
 
-    monkeypatch.setattr(embeddings, "embed_documents", delete_meanwhile)
+    monkeypatch.setattr(ai, "embed_documents", delete_meanwhile)
     assert worker.run_one()
     assert chunks_of(acme, document_id) == []
 

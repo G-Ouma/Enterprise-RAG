@@ -1,5 +1,6 @@
 """Settings, read from the environment or a local .env file."""
 import os
+from decimal import Decimal
 
 from dotenv import load_dotenv
 
@@ -14,6 +15,11 @@ MAX_PAGES = 500
 
 EMBEDDING_MODEL = "gemini-embedding-2"
 EMBEDDING_SIZE = 1536  # fixed by the chunks table: changing it needs a migration and new embeddings for every file
+
+ANSWER_MODEL = "gemini-3.5-flash-lite"
+# US dollars per million tokens on the paid tier, December 2026: https://ai.google.dev/gemini-api/docs/pricing
+INPUT_PRICE, OUTPUT_PRICE = Decimal("0.30"), Decimal("2.50")
+ANSWER_PASSAGES = 8
 
 
 def required(name: str) -> str:

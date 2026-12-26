@@ -1,0 +1,103 @@
+"""Everything that asks Gemini to do something. The rest of the app only uses the functions and errors here, so another
+model can take its place.
+"""
+import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from decimal import Decimal
+from functools import cache
+
+from google import genai
+from google.genai import errors, types
+
+from app.config import ANSWER_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, INPUT_PRICE, OUTPUT_PRICE, required
+
+BATCH = 32
+RETRY_CODES = [408, 429, 500, 502, 503, 504]
+
+
+class AIUnavailable(Exception):
+    """Gemini is busy, over its limit or unreachable. The same request may work later."""
+
+
+class AIRefused(Exception):
+    """The key, the settings or the request itself is wrong. Trying again won't help."""
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0  # includes any thinking, which is charged as output
+
+    @property
+    def cost(self) -> Decimal:
+        return (self.input_tokens * INPUT_PRICE + self.output_tokens * OUTPUT_PRICE) / 1_000_000
+
+
+@cache
+def client() -> genai.Client:
+    return genai.Client(
+        api_key=required("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(
+            base_url=os.getenv("GEMINI_BASE_URL") or None,
+            timeout=60_000,  # milliseconds
+            retry_options=types.HttpRetryOptions(attempts=3, http_status_codes=RETRY_CODES),
+        ),
+    )
+
+
+def translated(error: Exception) -> Exception:
+    """Google's errors as one of ours. Its library lets its HTTP client's own connection errors through."""
+    if isinstance(error, errors.APIError):
+        return AIUnavailable() if error.code in RETRY_CODES else AIRefused(f"{error.code} {error.status}")
+    if type(error).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
+        return AIUnavailable()
+    return error
+
+
+def embed_documents(texts: list[str], title: str) -> list[list[float]]:
+    """One vector for each text. Gemini is told what a text is for with these prefixes, as its guide recommends."""
+    return embed([f"title: {title} | text: {text}" for text in texts])
+
+
+def embed_question(question: str) -> list[float]:
+    return embed([f"task: search result | query: {question}"])[0]
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    try:
+        response = client().models.embed_content(
+            model=EMBEDDING_MODEL,
+            # One Content for each text: bare strings would be blended into a single vector.
+            contents=[types.Content(parts=[types.Part(text=text)]) for text in texts],
+            config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_SIZE),
+        )
+    except Exception as error:
+        raise translated(error) from error
+    vectors = [item.values for item in response.embeddings or []]
+    if len(vectors) != len(texts) or any(len(vector) != EMBEDDING_SIZE for vector in vectors):
+        raise AIRefused("Gemini returned vectors of the wrong number or size")
+    return vectors
+
+
+def write(system: str, prompt: str, usage: Usage) -> Iterator[str]:
+    """The model's reply, piece by piece. Fills in the usage as it goes."""
+    finished = None
+    try:
+        for part in client().models.generate_content_stream(
+            model=ANSWER_MODEL, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
+        ):
+            if counts := part.usage_metadata:  # each part carries the totals so far
+                usage.input_tokens = counts.prompt_token_count or usage.input_tokens
+                usage.output_tokens = (
+                    (counts.candidates_token_count or 0) + (counts.thoughts_token_count or 0) or usage.output_tokens
+                )
+            if part.candidates:
+                finished = part.candidates[0].finish_reason or finished
+            if part.text:
+                yield part.text
+    except Exception as error:
+        raise translated(error) from error
+    if finished != types.FinishReason.STOP:
+        # Cut short, or blocked by Google's filters. Half an answer could mislead, so it doesn't count as one.
+        raise AIRefused(f"The reply ended early: {finished.value if finished else 'no reason given'}")
