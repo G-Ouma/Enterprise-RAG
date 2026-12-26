@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Knowledge Intelligence</title>
+  <link rel="icon" href="/web/icon.svg">
+  <link rel="stylesheet" href="/web/style.css">
+  <script type="module" src="/web/app.js"></script>
+</head>
+<body>
+  <main id="welcome" class="welcome" hidden></main>
+
+  <div id="app" hidden>
+    <header>
+      <strong>Knowledge Intelligence</strong>
+      <nav aria-label="Main">
+        <a href="#ask">Ask</a>
+        <a href="#documents">Documents</a>
+      </nav>
+      <button id="sign-out" type="button">Sign out</button>
+    </header>
+    <main id="page" tabindex="-1"></main>
+  </div>
+
+  <div id="notice" class="notice" role="status" hidden></div>
+</body>
+</html>

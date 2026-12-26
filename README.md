@@ -4,7 +4,7 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 2 of 7.** Organisations upload PDF and Word files, and a background worker reads them and prepares them for search. Asking questions comes next.
+> **Status: milestone 3 of 7.** You can upload PDF and Word files and get cited answers. Putting it online is the last step of this milestone.
 
 ## Milestones
 
@@ -37,12 +37,21 @@ Organisations, users, memberships and refresh tokens have no such policy, becaus
 
 1. The API checks the file, keeps the original in private storage, and adds a job to a queue in PostgreSQL. The person gets a reply without waiting for the rest.
 2. The worker takes the job and extracts the text. It remembers the page numbers of a PDF and the headings of a Word file, so an answer can point back to them.
-3. It splits the text into overlapping chunks of up to about 512 tokens, and Gemini turns each one into a vector for searching by meaning.
+3. It splits each page or section into overlapping chunks of up to about 512 tokens, and Gemini turns each one into a vector for searching by meaning.
 4. All the chunks are saved in one step, so a search never sees half a document.
 
 If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. If a worker stops part-way, another one picks the job up after 10 minutes. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
 
 Uploading the same file twice returns the document that's already there, even under a new name.
+
+## How a question is answered
+
+1. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents.
+2. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
+3. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
+4. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
+
+Each question is logged with the passages used, the time each step took, the tokens and the cost.
 
 ## API so far
 
@@ -59,6 +68,8 @@ Uploading the same file twice returns the document that's already there, even un
 | `GET /v1/documents/{id}/file` | A link to the original file that works for 5 minutes |
 | `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
+| `POST /v1/search` | The closest passages, with no written answer |
+| `POST /v1/chat` | An answer with citations, sent as it's written. Add `"stream": false` for plain JSON |
 | `GET /healthz` | The process is running |
 | `GET /readyz` | The database and pgvector version are usable |
 
@@ -76,9 +87,15 @@ You need [Docker](https://docs.docker.com/get-docker/). Copy `.env.example` to `
 docker compose up --build
 ```
 
-This starts the database, file storage, the API and the worker. The text of uploaded files is sent to Gemini.
+This starts the database, file storage, the API and the worker. Open http://localhost:8000, create an organisation, upload a file and ask about it.
 
-Open http://localhost:8000/docs to try the API: register, press **Authorize**, and paste in the access token.
+The text of your files and questions is sent to Gemini. On its free tier Google may use them to improve its products, so use only public or made-up documents there.
+
+To try the API itself, open http://localhost:8000/docs: register, press **Authorize**, and paste in the access token.
+
+### Put it online
+
+`render.yaml` sets up a free [Render](https://render.com) service that also does the worker's job. It needs a PostgreSQL database with pgvector and an S3-compatible bucket; [Neon](https://neon.com) has both. A free service sleeps after 15 quiet minutes and takes about a minute to wake.
 
 ### Tests
 
@@ -95,10 +112,13 @@ They start their own small file storage, and a stand-in replaces Gemini, so they
 
 ## Built with
 
-Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes the embeddings, pypdfium2 and python-docx read the files, and any S3-compatible service stores them.
+Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes the embeddings and writes the answers, pypdfium2 and python-docx read the files, and any S3-compatible service stores them.
 
 ## Limits today
 
+- A citation shows where a statement should come from, but nothing checks yet that the passage really supports it. That comes in milestone 6, so read the passage before relying on an answer.
+- Each question stands on its own. Follow-up questions come in milestone 6.
+- Search goes by meaning only, so exact codes and names can be missed until milestone 5 adds keyword search.
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.

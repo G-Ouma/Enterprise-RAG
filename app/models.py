@@ -1,13 +1,14 @@
 """Database tables. Customer data carries org_id, and row-level security in the migrations enforces it."""
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Computed, DateTime, ForeignKey, ForeignKeyConstraint, Index, Text, UniqueConstraint,
-    func, text,
+    REAL, BigInteger, CheckConstraint, Computed, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Index, Numeric,
+    Text, UniqueConstraint, func, text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.config import EMBEDDING_SIZE
@@ -148,3 +149,111 @@ class Chunk(Base):
     search_vector: Mapped[str | None] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
     )
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("org_id", "id", name="conversations_org_id_id_key"),
+        ForeignKeyConstraint(["org_id", "user_id"], ["memberships.org_id", "memberships.user_id"], ondelete="CASCADE"),
+        Index("conversations_list_idx", "org_id", "user_id", text("updated_at DESC")),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    org_id: Mapped[UUID]
+    user_id: Mapped[UUID]
+    title: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="messages_role_check"),
+        CheckConstraint(
+            "answer_status IN ('answered', 'insufficient_evidence', 'failed')", name="messages_answer_status_check"
+        ),
+        UniqueConstraint("org_id", "id", name="messages_org_id_id_key"),
+        ForeignKeyConstraint(
+            ["org_id", "conversation_id"], ["conversations.org_id", "conversations.id"], ondelete="CASCADE"
+        ),
+        Index("messages_thread_idx", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    org_id: Mapped[UUID]
+    conversation_id: Mapped[UUID]
+    role: Mapped[str]
+    content: Mapped[str]
+    answer_status: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.clock_timestamp())
+
+
+class Citation(Base):
+    __tablename__ = "citations"
+    __table_args__ = (
+        ForeignKeyConstraint(["org_id", "message_id"], ["messages.org_id", "messages.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"], ["documents.org_id", "documents.id"], ondelete="SET NULL (document_id)"
+        ),
+        ForeignKeyConstraint(["org_id", "chunk_id"], ["chunks.org_id", "chunks.id"], ondelete="SET NULL (chunk_id)"),
+    )
+
+    message_id: Mapped[UUID] = mapped_column(primary_key=True)
+    marker: Mapped[int] = mapped_column(primary_key=True)  # the [1] shown in the answer
+    org_id: Mapped[UUID]
+    document_id: Mapped[UUID | None]
+    chunk_id: Mapped[UUID | None]
+    document_name: Mapped[str]
+    page_start: Mapped[int | None]
+    page_end: Mapped[int | None]
+    section_path: Mapped[str | None]
+
+
+class QueryRun(Base):
+    """One search or question: what was looked for, how long each step took and what it cost."""
+
+    __tablename__ = "query_runs"
+    __table_args__ = (
+        CheckConstraint("groundedness BETWEEN 0 AND 1", name="query_runs_groundedness_check"),
+        UniqueConstraint("org_id", "id", name="query_runs_org_id_id_key"),
+        ForeignKeyConstraint(["org_id", "message_id"], ["messages.org_id", "messages.id"], ondelete="CASCADE"),
+        Index("query_runs_time_idx", "org_id", text("created_at DESC")),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    org_id: Mapped[UUID] = mapped_column(ForeignKey("organisations.id", ondelete="CASCADE"))
+    user_id: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    message_id: Mapped[UUID | None]  # the answer; empty for a search
+    query_text: Mapped[str]
+    config: Mapped[dict] = mapped_column(JSONB)
+    retrieval_ms: Mapped[int | None]
+    rerank_ms: Mapped[int | None]
+    generation_ms: Mapped[int | None]
+    total_ms: Mapped[int | None]
+    input_tokens: Mapped[int | None]
+    output_tokens: Mapped[int | None]
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    groundedness: Mapped[float | None] = mapped_column(REAL)
+    error_code: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class QueryRunChunk(Base):
+    __tablename__ = "query_run_chunks"
+    __table_args__ = (
+        ForeignKeyConstraint(["org_id", "run_id"], ["query_runs.org_id", "query_runs.id"], ondelete="CASCADE"),
+        ForeignKeyConstraint(["org_id", "chunk_id"], ["chunks.org_id", "chunks.id"], ondelete="SET NULL (chunk_id)"),
+        Index("query_run_chunks_run_idx", "run_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    run_id: Mapped[UUID]
+    org_id: Mapped[UUID]
+    chunk_id: Mapped[UUID | None]
+    dense_rank: Mapped[int | None]
+    keyword_rank: Mapped[int | None]
+    rrf_score: Mapped[float | None] = mapped_column(REAL)
+    rerank_score: Mapped[float | None] = mapped_column(REAL)
+    in_prompt: Mapped[bool] = mapped_column(server_default=text("false"))

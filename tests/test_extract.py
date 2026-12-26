@@ -57,10 +57,16 @@ def test_chunks_keep_to_the_limit_and_overlap():
     joined = "\n".join(chunk.content for chunk in chunks)
     assert all(sentence in joined for sentence in sentences)
     for before, after in zip(chunks, chunks[1:]):
+        if before.page_start != after.page_start:
+            continue
         shared = [line for line in after.content.splitlines() if line in before.content]
         assert 0 < sum(map(count_tokens, shared)) <= OVERLAP_TOKENS
-    assert (chunks[0].page_start, chunks[-1].page_end) == (1, 3)
-    assert any(chunk.page_start < chunk.page_end for chunk in chunks)
+    assert {chunk.page_start for chunk in chunks} == {1, 2, 3}
+
+
+def test_a_chunk_stays_on_its_page():
+    chunks = make_chunks([Block("One.", page=1), Block("Two.", page=2)])
+    assert [(chunk.content, chunk.page_start, chunk.page_end) for chunk in chunks] == [("One.", 1, 1), ("Two.", 2, 2)]
 
 
 def test_a_chunk_never_crosses_a_heading():

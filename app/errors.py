@@ -5,8 +5,13 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException
 
+from app.ai import AIRefused, AIUnavailable
 from app.logs import log, request_id
 from app.storage import StorageUnavailable
+
+
+AI_UNAVAILABLE = ("ai_unavailable", "Gemini is busy or its limit was used up. Try again in a minute.")
+AI_REFUSED = ("ai_refused", "Gemini couldn't handle this. Try other words, or ask whoever runs this service to check it.")
 
 
 class ApiError(Exception):
@@ -46,3 +51,13 @@ def add_error_handlers(app: FastAPI) -> None:
     def storage_down(request: Request, error: StorageUnavailable):
         log.error("file storage unavailable", exc_info=error)
         return error_response(503, "storage_unavailable", "File storage is unavailable. Try again shortly.")
+
+    @app.exception_handler(AIUnavailable)
+    def ai_down(request: Request, error: AIUnavailable):
+        log.warning("gemini unavailable", exc_info=error)
+        return error_response(503, *AI_UNAVAILABLE)
+
+    @app.exception_handler(AIRefused)
+    def ai_refused(request: Request, error: AIRefused):
+        log.error("gemini refused", exc_info=error)
+        return error_response(503, *AI_REFUSED)

@@ -164,27 +164,22 @@ def split_long(sentence: str) -> list[str]:
 
 
 def make_chunks(blocks: list[Block]) -> list[ChunkText]:
-    """Join whole sentences into overlapping chunks. A chunk can run over a page break but not over a heading."""
+    """Join whole sentences into overlapping chunks.
+
+    A chunk stays on one page or under one heading, so that a citation opens exactly the right place.
+    """
     chunks: list[ChunkText] = []
-    current: list[tuple[str, int, int | None]] = []  # sentence, tokens, page
-    section = None
-
-    def finish() -> None:
-        if current:
-            pages = [page for _, _, page in current if page]
-            chunks.append(ChunkText(
-                "\n".join(text for text, _, _ in current), sum(tokens for _, tokens, _ in current),
-                min(pages, default=None), max(pages, default=None), section,
-            ))
-
     for block in blocks:
-        if block.section != section:
-            finish()
-            current, section = [], block.section
+        current: list[tuple[str, int]] = []  # sentence, tokens
+
+        def finish() -> None:
+            text = "\n".join(text for text, _ in current)
+            chunks.append(ChunkText(text, sum(size for _, size in current), block.page, block.page, block.section))
+
         for sentence in re.split(r"(?<=[.!?])\s+|\n+", block.text):
             for piece in split_long(sentence):
                 tokens = count_tokens(piece)
-                if current and sum(size for _, size, _ in current) + tokens > CHUNK_TOKENS:
+                if current and sum(size for _, size in current) + tokens > CHUNK_TOKENS:
                     finish()
                     # Repeat the last sentences, so an idea split between two chunks is found from either.
                     kept, room = [], min(OVERLAP_TOKENS, CHUNK_TOKENS - tokens)
@@ -194,6 +189,7 @@ def make_chunks(blocks: list[Block]) -> list[ChunkText]:
                         kept.insert(0, previous)
                         room -= previous[1]
                     current = kept
-                current.append((piece, tokens, block.page))
-    finish()
+                current.append((piece, tokens))
+        if current:
+            finish()
     return chunks

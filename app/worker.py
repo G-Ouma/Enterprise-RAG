@@ -4,7 +4,8 @@ Jobs wait in PostgreSQL, so nothing is lost in a restart, and several workers ca
 """
 import signal
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
@@ -13,7 +14,7 @@ from sqlalchemy import delete, exists, func, insert, or_, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app import embeddings, storage
+from app import ai, storage
 from app.config import EMBEDDING_MODEL, required
 from app.db import problem_with_database, sessions
 from app.extract import ChunkText, UnreadableFile, extract, make_chunks
@@ -95,10 +96,10 @@ def process(claim: Claim) -> None:
     chunks = make_chunks(blocks)
 
     vectors: list[list[float]] = []
-    for start in range(0, len(chunks), embeddings.BATCH):
+    for start in range(0, len(chunks), ai.BATCH):
         enter_stage(claim, "embedding")  # each batch is also a sign of life
-        batch = chunks[start:start + embeddings.BATCH]
-        vectors += embeddings.embed_documents([with_section(chunk) for chunk in batch], document.filename)
+        batch = chunks[start:start + ai.BATCH]
+        vectors += ai.embed_documents([with_section(chunk) for chunk in batch], document.filename)
 
     enter_stage(claim, "storing")
     with open_session(claim.org_id) as db:
@@ -161,9 +162,9 @@ def run_one() -> bool:
             record_failure(claim, "file_missing", try_again=False)
         except storage.StorageUnavailable:
             record_failure(claim, "storage_unavailable", try_again=True)
-        except embeddings.EmbeddingUnavailable:
+        except ai.AIUnavailable:
             record_failure(claim, "embedding_unavailable", try_again=True)
-        except embeddings.EmbeddingRefused as error:
+        except ai.AIRefused as error:
             log.error("gemini refused", extra={"fields": {"reason": str(error)}})
             record_failure(claim, "embedding_refused", try_again=False)
         except (ClaimLost, OperationalError):
@@ -199,8 +200,8 @@ def run(should_stop: Callable[[float], bool]) -> None:
         try:
             rescue_stale_jobs()
             busy = run_one()
-        except OperationalError:
-            log.exception("database unavailable")
+        except Exception:  # most likely the database is down for a moment
+            log.exception("worker had a problem")
             busy = False
         if not busy and should_stop(POLL_SECONDS):
             return
@@ -223,6 +224,20 @@ def main() -> None:
     log.info("worker started")
     run(stopping.wait)
     log.info("worker stopped")
+
+
+@contextmanager
+def in_background() -> Iterator[None]:
+    """Work in a thread of the API, for hosts that charge extra for a second service."""
+    required("GEMINI_API_KEY")
+    stopping = threading.Event()
+    thread = threading.Thread(target=run, args=[stopping.wait], name="worker")
+    thread.start()
+    try:
+        yield
+    finally:
+        stopping.set()
+        thread.join()
 
 
 if __name__ == "__main__":

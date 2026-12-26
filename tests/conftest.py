@@ -3,6 +3,8 @@
 File storage is a small S3 server started for the tests, and Gemini is replaced by a stand-in.
 """
 import os
+import re
+import zlib
 
 import pytest
 from moto.server import ThreadedMotoServer
@@ -34,7 +36,7 @@ from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
-from app import embeddings, set_passwords, storage, worker  # noqa: E402
+from app import ai, set_passwords, storage, worker  # noqa: E402
 from app.config import EMBEDDING_SIZE  # noqa: E402
 from app.db import organisation_session  # noqa: E402
 from app.main import app  # noqa: E402
@@ -92,11 +94,14 @@ class Account:
             db.commit()
             return str(document.id)
 
-
     def upload(self, api, filename, content, **form):
         return api.post(
             "/v1/documents/upload", files={"file": (filename, content)}, data=form, headers=self.headers
         )
+
+    def ask(self, api, question, **more):
+        body = {"question": question, "stream": False, **more}
+        return api.post("/v1/chat", json=body, headers=self.headers)
 
     def status(self, api, document_id):
         return api.get(f"/v1/documents/{document_id}/status", headers=self.headers).json()
@@ -109,21 +114,42 @@ class Account:
 
 
 class StandInGemini:
+    """Texts that share words get similar vectors, and the reply is whatever a test puts in it."""
+
     def __init__(self):
-        self.texts = []
-        self.error = None
+        self.texts, self.prompts = [], []
+        self.reply = ["The answer is in the first source [1]."]
+        self.error = None  # raised by every call
+        self.error_while_writing = None  # raised after the reply
+
+    def vector(self, text):
+        vector = [0.0] * EMBEDDING_SIZE
+        for word in re.findall(r"\w+", text.lower()):
+            vector[zlib.crc32(word.encode()) % EMBEDDING_SIZE] += 1.0
+        return vector
 
     def embed_documents(self, texts, title):
         if self.error:
             raise self.error
         self.texts += texts
-        return [[1.0] + [0.0] * (EMBEDDING_SIZE - 1) for _ in texts]
+        return [self.vector(text) for text in texts]
+
+    def embed_question(self, question):
+        return self.embed_documents([question], "")[0]
+
+    def write(self, system, prompt, usage):
+        self.prompts.append(prompt)
+        usage.input_tokens, usage.output_tokens = 1000, 100
+        yield from self.reply
+        if self.error_while_writing:
+            raise self.error_while_writing
 
 
 @pytest.fixture
 def gemini(monkeypatch):
     stand_in = StandInGemini()
-    monkeypatch.setattr(embeddings, "embed_documents", stand_in.embed_documents)
+    for name in ("embed_documents", "embed_question", "write"):
+        monkeypatch.setattr(ai, name, getattr(stand_in, name))
     return stand_in
 
 
