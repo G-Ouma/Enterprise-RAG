@@ -1,0 +1,34 @@
+# About this list
+Prices are per bale or carton, include VAT and apply from 5 January 2026. They replace the list of July 2025.
+Orders above KES 100,000 get a discount of 4 percent. Orders above KES 250,000 get 7 percent. Discounts are not added together.
+
+# Flour and grain
+| Code | Item | Pack | Price in KES |
+| FL-201 | Maize flour, grade 1 | 24 x 1 kg | 1,740 |
+| FL-202 | Maize flour, fortified | 12 x 2 kg | 1,860 |
+| FL-310 | Wheat flour, all purpose | 24 x 1 kg | 2,090 |
+| RC-110 | Pishori rice | 25 kg | 5,280 |
+| RC-120 | Long grain rice | 25 kg | 3,650 |
+
+# Sugar, oil and salt
+| Code | Item | Pack | Price in KES |
+| SG-100 | White sugar | 20 x 1 kg | 3,150 |
+| SG-140 | Brown sugar | 20 x 1 kg | 2,980 |
+| OL-050 | Sunflower oil | 6 x 2 l | 4,420 |
+| OL-075 | Vegetable oil | 6 x 3 l | 5,160 |
+| SL-010 | Table salt | 40 x 500 g | 960 |
+
+# Beans and pulses
+| Code | Item | Pack | Price in KES |
+| BN-300 | Yellow beans | 25 kg | 4,300 |
+| BN-320 | Green grams | 25 kg | 4,750 |
+| BN-340 | Red lentils | 10 kg | 2,240 |
+
+# Delivery to customers
+Delivery is free in Nairobi, Kiambu and Thika for orders above KES 30,000. Smaller orders pay KES 850.
+Delivery to Kisumu, Nakuru and Eldoret costs KES 2,400 and takes two working days.
+Orders placed before 11:00 leave the warehouse the same day.
+
+# Payment by customers
+New customers pay in advance for their first three orders. After that, they may ask for 14 days of credit.
+We accept M-Pesa, bank transfer and cards. We do not accept cheques.

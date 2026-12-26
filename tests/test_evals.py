@@ -1,0 +1,143 @@
+import json
+import re
+
+import pytest
+from sqlalchemy import select, text
+
+from app import ai
+from app.db import SessionLocal
+from app.extract import extract, make_chunks
+from app.models import EvalRun
+from evals import run
+from evals.dataset import VERSION, holds, load_documents, load_questions
+from evals.judge import Judge, score as judge_score
+from tests.conftest import owner
+
+QUESTIONS = load_questions()
+
+
+def outcome(ranks, status=None, evidence=True, **more):
+    question = next(question for question in QUESTIONS if bool(question.evidence) == evidence)
+    return run.Outcome(question, [], ranks, status, total_ms=100, cost=0.001, **more)
+
+
+# --- The test set ---
+
+def test_fifty_questions_of_the_three_planned_kinds():
+    kinds = [min(len(question.evidence), 2) for question in QUESTIONS]
+    assert (kinds.count(1), kinds.count(2), kinds.count(0)) == (30, 10, 10)
+    assert [question.id for question in QUESTIONS] == list(range(1, 51))
+    assert len({question.question for question in QUESTIONS}) == 50
+    assert all(bool(question.answer) == bool(question.evidence) for question in QUESTIONS)
+
+
+def test_every_label_points_at_exactly_one_chunk():
+    """Otherwise a question could never score full marks, or could be answered from the wrong place."""
+    chunks = [
+        (name, chunk.content) for name, mime_type, content in load_documents()
+        for chunk in make_chunks(extract(mime_type, content)[0])
+    ]
+    for question in QUESTIONS:
+        for evidence in question.evidence:
+            assert sum(holds(*chunk, evidence) for chunk in chunks) == 1, (question.id, evidence.text)
+
+
+# --- The scores ---
+
+def test_search_scores():
+    metrics = run.score([outcome([1]), outcome([4, 2]), outcome([1, 6]), outcome([None]), outcome([], evidence=False)])
+    assert metrics == {"recall_at_5": 0.625, "mrr": 0.625}  # (1 + 1 + 0.5 + 0) / 4 and (1 + 1/2 + 1 + 0) / 4
+
+
+def test_answer_scores():
+    metrics = run.score([
+        outcome([1], "answered", ragas={"faithfulness": 1.0}), outcome([1], "insufficient_evidence"),
+        outcome([1], "failed"), outcome([], "insufficient_evidence", evidence=False), outcome([], "answered", evidence=False),
+    ])
+    assert (metrics["refused_unanswerable"], metrics["unanswerable"]) == (1, 2)
+    assert (metrics["refused_answerable"], metrics["answerable"], metrics["failed"]) == (1, 3, 1)
+    assert (metrics["ragas_faithfulness"], metrics["ragas_judged"]) == (1.0, 1)
+    assert (metrics["p95_ms"], metrics["cost_usd_per_question"]) == (100, 0.001)
+    assert run.percentile_95(list(range(1, 101))) == 95
+
+
+# --- A whole run ---
+
+@pytest.fixture
+def evaluate(gemini, monkeypatch, tmp_path):
+    def start(*options):
+        file = tmp_path / "results.json"
+        monkeypatch.setattr("sys.argv", ["run", *options, "--output", str(file)])
+        run.main()
+        return json.loads(file.read_text(encoding="utf-8"))
+
+    return start
+
+
+def test_two_runs_give_the_same_search_scores_and_leave_nothing_behind(evaluate):
+    first, second = evaluate("--search-only"), evaluate("--search-only")
+    assert first["metrics"] == second["metrics"] and set(first["metrics"]) == {"recall_at_5", "mrr"}
+    assert first["questions"] == second["questions"]
+    assert first["dataset"] == VERSION and re.match(r"[0-9a-f]{40}", first["git_sha"])
+    with SessionLocal() as db:
+        saved = db.scalars(select(EvalRun)).all()
+    assert [run.metrics for run in saved] == [first["metrics"]] * 2
+    assert saved[0].config["embedding_model"] == "gemini-embedding-2" and saved[0].config["chunk_tokens"] == 512
+    with owner.connect() as connection:
+        for table in ("organisations", "users", "documents", "chunks"):
+            assert connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0
+
+
+def test_a_full_run_waits_for_a_busy_gemini(evaluate, gemini, monkeypatch):
+    waits, real = [], gemini.write
+
+    def busy_once(system, prompt, usage):
+        if not waits:
+            raise ai.AIUnavailable
+        yield from real(system, prompt, usage)
+
+    monkeypatch.setattr(ai, "write", busy_once)
+    monkeypatch.setattr(run, "sleep", waits.append)
+    report = evaluate()
+    assert waits == [60]
+    assert (report["metrics"]["refused_unanswerable"], report["metrics"]["refused_answerable"]) == (0, 0)
+    assert all(question["status"] == "answered" for question in report["questions"])
+
+
+# --- The judge ---
+
+def test_the_judge_gives_all_four_scores(gemini, monkeypatch):
+    replies = {
+        "statements": {"statements": ["Staff get 24 days."]},
+        "verdicts": {"statements": [{"statement": "Staff get 24 days.", "reason": "It says so.", "verdict": 1}]},
+        "question": {"question": "How many days?", "noncommittal": 0},
+        "verdict": {"reason": "It helps.", "verdict": 1},
+        "classifications": {"classifications": [{"statement": "24 days", "reason": "It says so.", "attributed": 1}]},
+    }
+    prompts = []
+
+    def write_json(prompt, schema):
+        prompts.append(prompt)
+        fields = set(schema["properties"])
+        for reply in replies.values():
+            if set(reply) == fields and ("statements" not in fields or ("$defs" in schema) == isinstance(reply["statements"][0], dict)):
+                return json.dumps(reply)
+        raise AssertionError(f"no reply for {fields}")
+
+    monkeypatch.setattr(ai, "write_json", write_json)
+    scores = judge_score("How many days?", "Staff get 24 days [1].", "24 days", ["Staff get 24 days."])
+    assert scores == {
+        "faithfulness": 1.0, "answer_relevancy": 1.0, "context_precision": 1.0, "context_recall": 1.0,
+    }
+    assert not any("[1]" in prompt for prompt in prompts)
+
+
+def test_the_judge_asks_again_when_a_reply_does_not_fit(monkeypatch):
+    from pydantic import BaseModel
+
+    class Verdict(BaseModel):
+        verdict: int
+
+    replies = iter(["not json", '{"verdict": 1}'])
+    monkeypatch.setattr(ai, "write_json", lambda prompt, schema: next(replies))
+    assert Judge().generate("?", Verdict).verdict == 1

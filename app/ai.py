@@ -101,3 +101,15 @@ def write(system: str, prompt: str, usage: Usage) -> Iterator[str]:
     if finished != types.FinishReason.STOP:
         # Cut short, or blocked by Google's filters. Half an answer could mislead, so it doesn't count as one.
         raise AIRefused(f"The reply ended early: {finished.value if finished else 'no reason given'}")
+
+
+def write_json(prompt: str, schema: dict) -> str:
+    """A reply in the given shape, for the evaluation's judge."""
+    try:
+        response = client().models.generate_content(
+            model=ANSWER_MODEL, contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json", response_json_schema=schema),
+        )
+    except Exception as error:
+        raise translated(error) from error
+    return response.text or ""

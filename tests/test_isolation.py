@@ -11,6 +11,7 @@ from app.models import Base, Document
 from tests.conftest import owner
 
 IDENTITY = {"organisations", "users", "memberships", "refresh_tokens"}
+NOT_CUSTOMER_DATA = {"eval_runs"}
 
 
 def test_asking_for_another_organisations_record_by_id_gets_nothing(api, acme, zenith):
@@ -87,4 +88,4 @@ def test_every_customer_table_has_forced_row_level_security():
             FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace
         """)).all()
     protected = {row.relname for row in rows if row.protected}
-    assert {table.name for table in Base.metadata.sorted_tables} - IDENTITY == protected
+    assert {table.name for table in Base.metadata.sorted_tables} - IDENTITY - NOT_CUSTOMER_DATA == protected

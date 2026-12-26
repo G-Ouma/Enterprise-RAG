@@ -95,29 +95,40 @@ def process(claim: Claim) -> None:
     enter_stage(claim, "chunking")
     chunks = make_chunks(blocks)
 
-    vectors: list[list[float]] = []
-    for start in range(0, len(chunks), ai.BATCH):
-        enter_stage(claim, "embedding")  # each batch is also a sign of life
-        batch = chunks[start:start + ai.BATCH]
-        vectors += ai.embed_documents([with_section(chunk) for chunk in batch], document.filename)
+    # Each batch is also a sign of life.
+    vectors = embed(chunks, document.filename, before_batch=lambda: enter_stage(claim, "embedding"))
 
     enter_stage(claim, "storing")
     with open_session(claim.org_id) as db:
         # Old chunks make way for the new ones in one step, so a search never sees half a document.
         update_job(db, claim, status="succeeded", finished_at=func.now())
         db.execute(delete(Chunk).where(Chunk.document_id == claim.document_id))
-        db.execute(insert(Chunk), [
-            {
-                "org_id": claim.org_id, "document_id": claim.document_id, "chunk_index": index,
-                "embedding": vector, "embedding_model": EMBEDDING_MODEL, **vars(chunk),
-            }
-            for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
-        ])
+        add_chunks(db, claim.org_id, claim.document_id, chunks, vectors)
         db.execute(
             update(Document).where(Document.id == claim.document_id).values(status="ready", page_count=pages)
         )
         db.commit()
     log.info("document ready", extra={"fields": {**fields(claim), "chunks": len(chunks)}})
+
+
+def embed(chunks: list[ChunkText], title: str, before_batch: Callable[[], None] = lambda: None) -> list[list[float]]:
+    vectors = []
+    for start in range(0, len(chunks), ai.BATCH):
+        before_batch()
+        vectors += ai.embed_documents([with_section(chunk) for chunk in chunks[start:start + ai.BATCH]], title)
+    return vectors
+
+
+def add_chunks(
+    db: Session, org_id: UUID, document_id: UUID, chunks: list[ChunkText], vectors: list[list[float]]
+) -> None:
+    db.execute(insert(Chunk), [
+        {
+            "org_id": org_id, "document_id": document_id, "chunk_index": index, "embedding": vector,
+            "embedding_model": EMBEDDING_MODEL, **vars(chunk),
+        }
+        for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
+    ])
 
 
 def with_section(chunk: ChunkText) -> str:

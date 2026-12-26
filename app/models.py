@@ -257,3 +257,16 @@ class QueryRunChunk(Base):
     rrf_score: Mapped[float | None] = mapped_column(REAL)
     rerank_score: Mapped[float | None] = mapped_column(REAL)
     in_prompt: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class EvalRun(Base):
+    """Scores of one evaluation, with the code version and settings that produced them. Not customer data."""
+
+    __tablename__ = "eval_runs"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    git_sha: Mapped[str]
+    dataset: Mapped[str]  # name and version
+    config: Mapped[dict] = mapped_column(JSONB)
+    metrics: Mapped[dict] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())

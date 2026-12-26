@@ -126,6 +126,7 @@ class StandInGemini:
         vector = [0.0] * EMBEDDING_SIZE
         for word in re.findall(r"\w+", text.lower()):
             vector[zlib.crc32(word.encode()) % EMBEDDING_SIZE] += 1.0
+        vector[0] += 0.01 + zlib.crc32(text.encode()) % 997 / 1e5  # so that no two texts are equally close
         return vector
 
     def embed_documents(self, texts, title):

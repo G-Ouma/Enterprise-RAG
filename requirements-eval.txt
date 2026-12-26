@@ -1,0 +1,4 @@
+# For scoring the system with evals/run.py
+-r requirements.txt
+ragas>=0.4.4,<0.5
+reportlab>=4.2
