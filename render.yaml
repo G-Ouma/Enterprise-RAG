@@ -9,10 +9,7 @@ services:
     branch: main
     autoDeployTrigger: checksPass
     healthCheckPath: /healthz
-    # Updates the tables first. The API then starts without the owner's address, which could skip the isolation rules.
-    dockerCommand: >-
-      sh -c "alembic upgrade head && python -m app.set_passwords &&
-      exec env -u OWNER_DATABASE_URL uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-access-log"
+    dockerCommand: sh start-render.sh  # updates the tables, then starts the API
     envVars:
       - key: RUN_WORKER
         value: "true"
