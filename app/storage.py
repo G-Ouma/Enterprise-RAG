@@ -1,0 +1,105 @@
+"""Original files, in a private S3-compatible bucket.
+
+Run "python -m app.storage" to create the bucket if it doesn't exist yet.
+"""
+import os
+from functools import cache
+from uuid import UUID
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.config import required
+
+LINK_SECONDS = 300
+
+
+class StorageUnavailable(Exception):
+    pass
+
+
+class FileMissing(Exception):
+    pass
+
+
+def make_client(endpoint: str | None):
+    return boto3.client(
+        "s3", endpoint_url=endpoint, region_name=os.getenv("S3_REGION") or "auto",
+        aws_access_key_id=required("S3_ACCESS_KEY_ID"), aws_secret_access_key=required("S3_SECRET_ACCESS_KEY"),
+        config=Config(
+            signature_version="s3v4", s3={"addressing_style": "path"}, connect_timeout=5, read_timeout=60,
+            retries={"max_attempts": 3},
+            # Many S3-compatible services don't know AWS's newer checksum headers.
+            request_checksum_calculation="when_required", response_checksum_validation="when_required",
+        ),
+    )
+
+
+@cache
+def client():
+    return make_client(os.getenv("S3_ENDPOINT_URL") or None)
+
+
+@cache
+def link_client():
+    """Links are opened in a browser, which may reach the storage by another address than this server does."""
+    return make_client(os.getenv("S3_PUBLIC_URL") or os.getenv("S3_ENDPOINT_URL") or None)
+
+
+def bucket() -> str:
+    return required("S3_BUCKET")
+
+
+def key_for(org_id: UUID, document_id: UUID) -> str:
+    return f"{org_id}/{document_id}"
+
+
+def call(method, **arguments):
+    try:
+        return method(Bucket=bucket(), **arguments)
+    except ClientError as error:
+        if error.response["Error"]["Code"] in ("NoSuchKey", "404"):
+            raise FileMissing from error
+        raise StorageUnavailable from error
+    except BotoCoreError as error:
+        raise StorageUnavailable from error
+
+
+def save(key: str, content: bytes, mime_type: str) -> None:
+    call(client().put_object, Key=key, Body=content, ContentType=mime_type)
+
+
+def load(key: str) -> bytes:
+    body = call(client().get_object, Key=key)["Body"]
+    try:
+        return body.read()
+    except (BotoCoreError, OSError) as error:
+        raise StorageUnavailable from error
+
+
+def delete(key: str) -> None:
+    """Deleting a file that's already gone is fine."""
+    call(client().delete_object, Key=key)
+
+
+def make_link(key: str, disposition: str) -> str:
+    return link_client().generate_presigned_url(
+        "get_object", ExpiresIn=LINK_SECONDS,
+        Params={"Bucket": bucket(), "Key": key, "ResponseContentDisposition": disposition},
+    )
+
+
+def make_bucket() -> None:
+    try:
+        client().head_bucket(Bucket=bucket())
+        print("The bucket is there already.")
+    except ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+            raise
+        client().create_bucket(Bucket=bucket())
+        print("Created the bucket.")
+
+
+if __name__ == "__main__":
+    make_bucket()

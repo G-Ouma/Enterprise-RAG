@@ -1,5 +1,6 @@
 """Database sessions, and the organisation each one is allowed to see."""
 from collections.abc import Iterator
+from functools import cache
 from uuid import UUID
 
 from sqlalchemy import create_engine, event, text
@@ -9,9 +10,17 @@ from app.config import database_url
 
 MIN_PGVECTOR = (0, 8)
 
-# hide_parameters keeps emails and customer text out of logged errors.
-engine = create_engine(database_url("DATABASE_URL"), pool_pre_ping=True, hide_parameters=True)
-SessionLocal = sessionmaker(engine, expire_on_commit=False)
+
+@cache
+def sessions(setting: str) -> sessionmaker:
+    """Sessions for one of the two roles: DATABASE_URL for the API, WORKER_DATABASE_URL for the worker."""
+    # hide_parameters keeps emails and customer text out of logged errors.
+    engine = create_engine(database_url(setting), pool_pre_ping=True, hide_parameters=True)
+    return sessionmaker(engine, expire_on_commit=False)
+
+
+def SessionLocal(**options) -> Session:
+    return sessions("DATABASE_URL")(**options)
 
 
 @event.listens_for(Session, "after_begin")
@@ -45,5 +54,5 @@ def problem_with_database(db: Session) -> str | None:
         # Older versions ignore the iterative scan setting with only a warning, and small organisations lose results.
         return f"pgvector {version} is too old. Version 0.8 or later is needed."
     if db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")):
-        return "DATABASE_URL signs in as a role that skips row-level security. Use ekis_api."
+        return "This database role skips row-level security. Sign in as ekis_api or ekis_worker."
     return None

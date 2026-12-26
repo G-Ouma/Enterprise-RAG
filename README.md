@@ -4,14 +4,14 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 1 of 7.** Organisations, sign-in and isolation work. Uploading and asking questions come next.
+> **Status: milestone 2 of 7.** Organisations upload PDF and Word files, and a background worker reads them and prepares them for search. Asking questions comes next.
 
 ## Milestones
 
 | | Milestone | Done when |
 |---|---|---|
 | ✅ | 1. Foundation and tenancy | Organisation A gets nothing back when it asks for organisation B's records |
-| | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
+| ✅ | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
 | | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
 | | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
@@ -33,6 +33,17 @@ One missing filter in one query shouldn't be enough to show a company's files to
 
 Organisations, users, memberships and refresh tokens have no such policy, because sign-in has to read them before the organisation is known. The code guards those.
 
+## How a file is read
+
+1. The API checks the file, keeps the original in private storage, and adds a job to a queue in PostgreSQL. The person gets a reply without waiting for the rest.
+2. The worker takes the job and extracts the text. It remembers the page numbers of a PDF and the headings of a Word file, so an answer can point back to them.
+3. It splits the text into overlapping chunks of up to about 512 tokens, and Gemini turns each one into a vector for searching by meaning.
+4. All the chunks are saved in one step, so a search never sees half a document.
+
+If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. If a worker stops part-way, another one picks the job up after 10 minutes. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
+
+Uploading the same file twice returns the document that's already there, even under a new name.
+
 ## API so far
 
 | Method and path | Purpose |
@@ -43,6 +54,11 @@ Organisations, users, memberships and refresh tokens have no such policy, becaus
 | `POST /v1/auth/logout` | End this session |
 | `GET /v1/documents` | List documents, a page at a time |
 | `GET /v1/documents/{id}` | One document's details |
+| `POST /v1/documents/upload` | Upload a PDF or Word file, up to 25 MB, with an optional date and tags. Editors and admins |
+| `GET /v1/documents/{id}/status` | How far processing has got, and why it failed if it did |
+| `GET /v1/documents/{id}/file` | A link to the original file that works for 5 minutes |
+| `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
+| `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
 | `GET /healthz` | The process is running |
 | `GET /readyz` | The database and pgvector version are usable |
 
@@ -54,11 +70,13 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 ## Run it
 
-You need [Docker](https://docs.docker.com/get-docker/). Copy `.env.example` to `.env`, set `JWT_SECRET`, then:
+You need [Docker](https://docs.docker.com/get-docker/). Copy `.env.example` to `.env`, set `JWT_SECRET` and `GEMINI_API_KEY`, then:
 
 ```powershell
 docker compose up --build
 ```
+
+This starts the database, file storage, the API and the worker. The text of uploaded files is sent to Gemini.
 
 Open http://localhost:8000/docs to try the API: register, press **Authorize**, and paste in the access token.
 
@@ -73,12 +91,18 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+They start their own small file storage, and a stand-in replaces Gemini, so they need no key.
+
 ## Built with
 
-Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini joins in milestone 2.
+Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes the embeddings, pypdfium2 and python-docx read the files, and any S3-compatible service stores them.
 
 ## Limits today
 
+- Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
+- Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
+- Tables in a PDF come out as plain lines of text, without their columns.
+- Chunk sizes use an estimate of Gemini's token count.
 - Nothing slows down repeated sign-in attempts yet. Rate limits come in milestone 7, so don't put it online for real users before then.
 - Each user belongs to one organisation, and an admin can't add colleagues until milestone 7.
 

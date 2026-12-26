@@ -9,6 +9,12 @@ ACCESS_TOKEN_MINUTES = 15
 REFRESH_TOKEN_DAYS = 30
 MIN_SECRET = 32
 
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_PAGES = 500
+
+EMBEDDING_MODEL = "gemini-embedding-2"
+EMBEDDING_SIZE = 1536  # fixed by the chunks table: changing it needs a migration and new embeddings for every file
+
 
 def required(name: str) -> str:
     value = os.getenv(name, "").strip()
