@@ -139,6 +139,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.
+- A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it.
 - Chunk sizes use an estimate of Gemini's token count.
 - Nothing slows down repeated sign-in attempts yet. Rate limits come in milestone 7, so don't put it online for real users before then.
 - Each user belongs to one organisation, and an admin can't add colleagues until milestone 7.

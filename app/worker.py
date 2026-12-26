@@ -24,6 +24,8 @@ from app.models import Chunk, Document, IngestionJob
 MAX_ATTEMPTS = 3
 STALE = timedelta(minutes=10)  # a running job with no sign of life for this long lost its worker
 POLL_SECONDS = 2
+BUSY_SECONDS = 60  # Gemini's limits are counted by the minute
+MAX_WAITS = 5  # in a row, before the attempt counts as failed
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,7 @@ def enter_stage(claim: Claim, stage: str) -> None:
         db.commit()
 
 
-def process(claim: Claim) -> None:
+def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
     with open_session(claim.org_id) as db:
         update_job(db, claim, stage="extracting", locked_at=func.now())
         document = db.get(Document, claim.document_id)
@@ -96,7 +98,7 @@ def process(claim: Claim) -> None:
     chunks = make_chunks(blocks)
 
     # Each batch is also a sign of life.
-    vectors = embed(chunks, document.filename, before_batch=lambda: enter_stage(claim, "embedding"))
+    vectors = embed(chunks, document.filename, lambda: enter_stage(claim, "embedding"), should_stop)
 
     enter_stage(claim, "storing")
     with open_session(claim.org_id) as db:
@@ -111,11 +113,25 @@ def process(claim: Claim) -> None:
     log.info("document ready", extra={"fields": {**fields(claim), "chunks": len(chunks)}})
 
 
-def embed(chunks: list[ChunkText], title: str, before_batch: Callable[[], None] = lambda: None) -> list[list[float]]:
-    vectors = []
-    for start in range(0, len(chunks), ai.BATCH):
+def embed(
+    chunks: list[ChunkText], title: str, before_batch: Callable[[], None] = lambda: None,
+    should_stop: Callable[[float], bool] = lambda seconds: True,
+) -> list[list[float]]:
+    """While Gemini is busy, wait and carry on with the same batch: starting again would use up its limit again."""
+    vectors, waits = [], 0
+    while len(vectors) < len(chunks):
         before_batch()
-        vectors += ai.embed_documents([with_section(chunk) for chunk in chunks[start:start + ai.BATCH]], title)
+        batch = chunks[len(vectors):len(vectors) + ai.BATCH]
+        try:
+            vectors += ai.embed_documents([with_section(chunk) for chunk in batch], title)
+            waits = 0
+        except ai.AIUnavailable as error:
+            log.warning("gemini is busy", extra={"fields": {
+                "reason": str(error), "chunks_done": len(vectors), "chunks": len(chunks),
+            }})
+            if waits == MAX_WAITS or should_stop(BUSY_SECONDS):
+                raise
+            waits += 1
     return vectors
 
 
@@ -159,14 +175,14 @@ def record_failure(claim: Claim, code: str, try_again: bool) -> None:
     log.warning("processing failed", extra={"fields": {**fields(claim), "code": code, "try_again": again}})
 
 
-def run_one() -> bool:
+def run_one(should_stop: Callable[[float], bool] = lambda seconds: True) -> bool:
     """Process one job. False when nothing is waiting."""
     claim = claim_next()
     if not claim:
         return False
     try:
         try:
-            process(claim)
+            process(claim, should_stop)
         except UnreadableFile as error:
             record_failure(claim, error.code, try_again=False)
         except storage.FileMissing:
@@ -210,7 +226,7 @@ def run(should_stop: Callable[[float], bool]) -> None:
     while not should_stop(0):
         try:
             rescue_stale_jobs()
-            busy = run_one()
+            busy = run_one(should_stop)
         except Exception:  # most likely the database is down for a moment
             log.exception("worker had a problem")
             busy = False
