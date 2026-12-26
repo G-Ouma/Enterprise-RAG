@@ -1,0 +1,36 @@
+# Passwords
+Passwords have at least 14 characters and are never shared, not even with the IT team. The company password manager stores them.
+Passwords are changed only when there is a sign that someone else knows them.
+
+## Two-step sign-in
+Two-step sign-in is switched on for email, payroll and the stock system. Use the authenticator app, because text messages can be intercepted.
+
+# Devices
+## Laptops
+Company laptops lock themselves after five minutes. Disk encryption is always on and may not be switched off.
+Only the IT team installs software.
+
+## Personal phones
+Personal phones may be used for company email once the IT team has enrolled them. Enrolment lets the company erase its own data from the phone, but not photos or private messages.
+
+## Lost or stolen devices
+Report a lost or stolen laptop or phone to the IT help desk within two hours, day or night, on 0700 000 911. The help desk locks the device from a distance.
+
+# Email
+Be careful with links and attachments from people you do not know. Forward suspicious messages to the IT help desk and then delete them.
+Company email may not be forwarded automatically to a private address.
+
+# Data
+## Customer data
+Customer phone numbers and addresses stay in the customer system. They may not be copied into spreadsheets or sent by chat.
+Customer records are deleted three years after the last order.
+
+## Backups
+The stock system is backed up every night at 1:00, and copies are kept for 35 days. Files saved only on a laptop are not backed up.
+
+# Visitors and Wi-Fi
+Visitors use the guest Wi-Fi, whose password changes every Monday. They may not connect to the staff network.
+Visitors sign in at reception and are accompanied at all times.
+
+# Breaking the rules
+A first careless mistake leads to training. Deliberate or repeated breaches are handled under the disciplinary procedure.

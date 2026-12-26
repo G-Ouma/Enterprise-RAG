@@ -50,7 +50,8 @@ def nearest_passages(db: Session, org_id: UUID, vector: list[float], limit: int)
             nearest.c.section_path, nearest.c.content,
         )
         .join(Document, Document.id == nearest.c.document_id)
-        .order_by(nearest.c.distance, nearest.c.id)
+        # Equally close passages keep the same order every time, even after a document is processed again.
+        .order_by(nearest.c.distance, Document.filename, nearest.c.chunk_index)
     )
     return [Passage(*row) for row in rows]
 

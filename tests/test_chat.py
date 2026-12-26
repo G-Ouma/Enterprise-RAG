@@ -109,6 +109,7 @@ def test_the_stream_sends_pieces_then_the_checked_answer(api, acme, lease, gemin
     (["NO_ANSWER"], chat.NOT_COVERED),
     (["NO", "_ANS", "WER", "\n"], chat.NOT_COVERED),
     ([" \n"], chat.NOT_COVERED),
+    (["The sources only list Pishori rice [1].\n\n", "NO_ANSWER"], chat.NOT_COVERED),
     (["It is probably Monday."], chat.NOT_BACKED_UP),
     (["Monday [7]."], chat.NOT_BACKED_UP),
 ])

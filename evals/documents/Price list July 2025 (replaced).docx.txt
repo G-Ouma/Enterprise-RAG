@@ -1,0 +1,25 @@
+# About this list
+Prices are per bale or carton, include VAT and apply from 7 July 2025. They are no longer valid.
+Orders above KES 100,000 get a discount of 3 percent. Orders above KES 250,000 get 6 percent. Discounts are not added together.
+
+# Flour and grain
+| Code | Item | Pack | Price in KES |
+| FL-201 | Maize flour, grade 1 | 24 x 1 kg | 1,660 |
+| FL-202 | Maize flour, fortified | 12 x 2 kg | 1,780 |
+| FL-310 | Wheat flour, all purpose | 24 x 1 kg | 2,000 |
+| RC-110 | Pishori rice | 25 kg | 5,040 |
+| RC-120 | Long grain rice | 25 kg | 3,490 |
+
+# Sugar, oil and salt
+| Code | Item | Pack | Price in KES |
+| SG-100 | White sugar | 20 x 1 kg | 3,010 |
+| SG-140 | Brown sugar | 20 x 1 kg | 2,850 |
+| OL-050 | Sunflower oil | 6 x 2 l | 4,220 |
+| OL-075 | Vegetable oil | 6 x 3 l | 4,930 |
+| SL-010 | Table salt | 40 x 500 g | 920 |
+
+# Beans and pulses
+| Code | Item | Pack | Price in KES |
+| BN-300 | Yellow beans | 25 kg | 4,110 |
+| BN-320 | Green grams | 25 kg | 4,540 |
+| BN-340 | Red lentils | 10 kg | 2,140 |
