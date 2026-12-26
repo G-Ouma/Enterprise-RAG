@@ -21,7 +21,7 @@ from app.logs import RequestLog, log, set_up_logging
 async def lifespan(app: FastAPI):
     set_up_logging()
     jwt_secret()  # stop now if it's missing, not at the first sign-in
-    storage.bucket()
+    storage.check_settings()
     required("GEMINI_API_KEY")
     with SessionLocal() as db:
         problem = problem_with_database(db)
