@@ -6,6 +6,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.exceptions import HTTPException
 
 from app.logs import log, request_id
+from app.storage import StorageUnavailable
 
 
 class ApiError(Exception):
@@ -40,3 +41,8 @@ def add_error_handlers(app: FastAPI) -> None:
     def database_down(request: Request, error: OperationalError):
         log.error("database unavailable", exc_info=error)
         return error_response(503, "database_unavailable", "The database is unavailable. Try again shortly.")
+
+    @app.exception_handler(StorageUnavailable)
+    def storage_down(request: Request, error: StorageUnavailable):
+        log.error("file storage unavailable", exc_info=error)
+        return error_response(503, "storage_unavailable", "File storage is unavailable. Try again shortly.")

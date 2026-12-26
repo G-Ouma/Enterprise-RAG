@@ -1,8 +1,10 @@
-# For running on your own computer. The passwords below are only for this private database.
-x-settings: &settings
-  OWNER_DATABASE_URL: postgresql+psycopg://postgres:postgres@database:5432/enterprise_rag
-  DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
-  WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:local-worker@database:5432/enterprise_rag
+# For running on your own computer. The passwords below are only for this private database and file storage.
+x-storage: &storage
+  S3_ENDPOINT_URL: http://storage:8333
+  S3_PUBLIC_URL: http://localhost:8333  # the address your browser opens files at
+  S3_BUCKET: documents
+  S3_ACCESS_KEY_ID: local-storage
+  S3_SECRET_ACCESS_KEY: local-storage-secret
 
 services:
   database:
@@ -17,19 +19,42 @@ services:
       interval: 3s
       retries: 20
 
-  # Updates the tables, then stops.
+  # Keeps the original files, and speaks the same language as Amazon S3.
+  storage:
+    image: chrislusf/seaweedfs:4.59
+    command: server -dir=/data -s3 -ip=storage -ip.bind=0.0.0.0
+    environment:
+      AWS_ACCESS_KEY_ID: local-storage
+      AWS_SECRET_ACCESS_KEY: local-storage-secret
+    volumes:
+      - files:/data
+    ports:
+      - "127.0.0.1:8333:8333"
+    healthcheck:
+      test: wget -q -O /dev/null http://127.0.0.1:8333/healthz
+      interval: 3s
+      retries: 20
+
+  # Updates the tables and creates the bucket, then stops.
   migrate:
     build: .
     image: enterprise-rag
-    command: sh -c "alembic upgrade head && python -m app.set_passwords"
-    environment: *settings
+    command: sh -c "alembic upgrade head && python -m app.set_passwords && python -m app.storage"
+    environment:
+      <<: *storage
+      OWNER_DATABASE_URL: postgresql+psycopg://postgres:postgres@database:5432/enterprise_rag
+      DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
+      WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:local-worker@database:5432/enterprise_rag
     depends_on:
       database:
+        condition: service_healthy
+      storage:
         condition: service_healthy
 
   api:
     image: enterprise-rag
     environment:
+      <<: *storage
       DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
     ports:
@@ -38,5 +63,20 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Reads uploaded files in the background.
+  worker:
+    image: enterprise-rag
+    command: python -m app.worker
+    environment:
+      <<: *storage
+      WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:local-worker@database:5432/enterprise_rag
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in .env, see .env.example}
+    restart: unless-stopped
+    stop_grace_period: 2m  # time to finish the current document
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   database:
+  files:

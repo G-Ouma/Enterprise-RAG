@@ -103,6 +103,14 @@ def get_organisation_db(member: CurrentMember) -> Iterator[Session]:
         yield db
 
 
+def editor_only(member: CurrentMember) -> Member:
+    if member.role not in ("admin", "editor"):
+        raise ApiError(403, "role_too_low", "Only an editor or admin can do this.")
+    return member
+
+
+Editor = Annotated[Member, Depends(editor_only)]
+
 # Use this for all customer data: the session can only see the member's own organisation.
 OrganisationDb = Annotated[Session, Depends(get_organisation_db)]
 

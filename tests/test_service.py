@@ -5,7 +5,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app import db, main
 from app.config import jwt_secret
@@ -51,7 +51,7 @@ def test_a_short_secret_is_refused(monkeypatch):
 
 def test_a_database_outage_is_a_503(api, monkeypatch):
     nowhere = create_engine("postgresql+psycopg://x:x@localhost:1/x", connect_args={"connect_timeout": 1})
-    monkeypatch.setattr(db.SessionLocal, "kw", {**db.SessionLocal.kw, "bind": nowhere})
+    monkeypatch.setattr(db, "sessions", lambda setting: sessionmaker(nowhere))
     assert api.get("/readyz").json()["error"]["code"] == "database_unavailable"
     assert api.get("/healthz").status_code == 200
 
@@ -71,7 +71,7 @@ def test_a_crash_is_logged_but_not_shown(api, acme, log_output, monkeypatch):
     def crash(*_):
         raise ValueError("a private detail")
 
-    monkeypatch.setattr("app.documents.DocumentOut.model_validate", crash)
+    monkeypatch.setattr("app.documents.find_document", crash)
     reply = api.get(f"/v1/documents/{acme.document_id}", headers=acme.headers)
     assert reply.status_code == 500 and "private detail" not in reply.text
     lines = [json.loads(line) for line in log_output.getvalue().splitlines()]

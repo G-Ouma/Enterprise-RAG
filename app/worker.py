@@ -1,0 +1,229 @@
+"""The background worker: reads uploaded files and makes them searchable. Run it with: python -m app.worker
+
+Jobs wait in PostgreSQL, so nothing is lost in a restart, and several workers can share the queue.
+"""
+import signal
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID
+
+from sqlalchemy import delete, exists, func, insert, or_, select, text, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from app import embeddings, storage
+from app.config import EMBEDDING_MODEL, required
+from app.db import problem_with_database, sessions
+from app.extract import ChunkText, UnreadableFile, extract, make_chunks
+from app.logs import log, set_up_logging
+from app.models import Chunk, Document, IngestionJob
+
+MAX_ATTEMPTS = 3
+STALE = timedelta(minutes=10)  # a running job with no sign of life for this long lost its worker
+POLL_SECONDS = 2
+
+
+@dataclass(frozen=True)
+class Claim:
+    """This worker's hold on a job. The attempt number tells it apart from a later worker's."""
+
+    job_id: UUID
+    org_id: UUID
+    document_id: UUID
+    attempt: int
+
+
+class ClaimLost(Exception):
+    """The document was deleted, or another worker took over because this one was silent for too long."""
+
+
+def open_session(org_id: UUID | None = None) -> Session:
+    return sessions("WORKER_DATABASE_URL")(info={"org_id": org_id})
+
+
+def claim_next() -> Claim | None:
+    """Take the next waiting job. SKIP LOCKED stops two workers from taking the same one."""
+    next_job = (
+        select(IngestionJob.id)
+        .where(IngestionJob.status == "queued", IngestionJob.run_after <= func.now())
+        .order_by(IngestionJob.run_after)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    with open_session() as db:
+        row = db.execute(
+            update(IngestionJob)
+            .where(IngestionJob.id == next_job)
+            .values(status="running", locked_at=func.now(), attempts=IngestionJob.attempts + 1, error_code=None)
+            .returning(IngestionJob.id, IngestionJob.org_id, IngestionJob.document_id, IngestionJob.attempts)
+        ).first()
+        db.commit()
+    return Claim(*row) if row else None
+
+
+def update_job(db: Session, claim: Claim, **values) -> None:
+    """Change the job, but only while it's still this worker's."""
+    changed = db.execute(
+        update(IngestionJob)
+        .where(
+            IngestionJob.id == claim.job_id, IngestionJob.status == "running", IngestionJob.attempts == claim.attempt
+        )
+        .values(**values)
+    )
+    if not changed.rowcount:
+        raise ClaimLost
+
+
+def enter_stage(claim: Claim, stage: str) -> None:
+    with open_session(claim.org_id) as db:
+        update_job(db, claim, stage=stage, locked_at=func.now())
+        db.commit()
+
+
+def process(claim: Claim) -> None:
+    with open_session(claim.org_id) as db:
+        update_job(db, claim, stage="extracting", locked_at=func.now())
+        document = db.get(Document, claim.document_id)
+        document.status = "processing"
+        db.commit()
+
+    blocks, pages = extract(document.mime_type, storage.load(document.storage_key))
+    enter_stage(claim, "chunking")
+    chunks = make_chunks(blocks)
+
+    vectors: list[list[float]] = []
+    for start in range(0, len(chunks), embeddings.BATCH):
+        enter_stage(claim, "embedding")  # each batch is also a sign of life
+        batch = chunks[start:start + embeddings.BATCH]
+        vectors += embeddings.embed_documents([with_section(chunk) for chunk in batch], document.filename)
+
+    enter_stage(claim, "storing")
+    with open_session(claim.org_id) as db:
+        # Old chunks make way for the new ones in one step, so a search never sees half a document.
+        update_job(db, claim, status="succeeded", finished_at=func.now())
+        db.execute(delete(Chunk).where(Chunk.document_id == claim.document_id))
+        db.execute(insert(Chunk), [
+            {
+                "org_id": claim.org_id, "document_id": claim.document_id, "chunk_index": index,
+                "embedding": vector, "embedding_model": EMBEDDING_MODEL, **vars(chunk),
+            }
+            for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
+        ])
+        db.execute(
+            update(Document).where(Document.id == claim.document_id).values(status="ready", page_count=pages)
+        )
+        db.commit()
+    log.info("document ready", extra={"fields": {**fields(claim), "chunks": len(chunks)}})
+
+
+def with_section(chunk: ChunkText) -> str:
+    return f"{chunk.section_path}\n{chunk.content}" if chunk.section_path else chunk.content
+
+
+def fields(claim: Claim) -> dict:
+    return {
+        "job_id": claim.job_id, "org_id": claim.org_id, "document_id": claim.document_id, "attempt": claim.attempt,
+    }
+
+
+def record_failure(claim: Claim, code: str, try_again: bool) -> None:
+    """Queue the job again with a growing wait, or give up and say why."""
+    again = try_again and claim.attempt < MAX_ATTEMPTS
+    with open_session(claim.org_id) as db:
+        if again:
+            wait = timedelta(seconds=30 * 4 ** (claim.attempt - 1))
+            update_job(db, claim, status="queued", error_code=code, run_after=func.now() + wait)
+            document_status = "queued"
+        else:
+            update_job(db, claim, status="failed", error_code=code, finished_at=func.now())
+            # A document that was processed before keeps its old chunks and can still be searched.
+            had_chunks = db.scalar(select(exists().where(Chunk.document_id == claim.document_id)))
+            document_status = "ready" if had_chunks else "failed"
+        db.execute(update(Document).where(Document.id == claim.document_id).values(status=document_status))
+        db.commit()
+    log.warning("processing failed", extra={"fields": {**fields(claim), "code": code, "try_again": again}})
+
+
+def run_one() -> bool:
+    """Process one job. False when nothing is waiting."""
+    claim = claim_next()
+    if not claim:
+        return False
+    try:
+        try:
+            process(claim)
+        except UnreadableFile as error:
+            record_failure(claim, error.code, try_again=False)
+        except storage.FileMissing:
+            record_failure(claim, "file_missing", try_again=False)
+        except storage.StorageUnavailable:
+            record_failure(claim, "storage_unavailable", try_again=True)
+        except embeddings.EmbeddingUnavailable:
+            record_failure(claim, "embedding_unavailable", try_again=True)
+        except embeddings.EmbeddingRefused as error:
+            log.error("gemini refused", extra={"fields": {"reason": str(error)}})
+            record_failure(claim, "embedding_refused", try_again=False)
+        except (ClaimLost, OperationalError):
+            raise
+        except Exception:
+            log.exception("could not process a document", extra={"fields": fields(claim)})
+            record_failure(claim, "internal_error", try_again=True)
+    except ClaimLost:
+        log.info("job no longer ours", extra={"fields": fields(claim)})
+    return True
+
+
+def rescue_stale_jobs() -> None:
+    """Put back jobs whose worker died. After three attempts, the file itself is probably what stops the worker."""
+    with open_session() as db:
+        stale = db.execute(
+            select(IngestionJob.id, IngestionJob.org_id, IngestionJob.document_id, IngestionJob.attempts)
+            .where(
+                IngestionJob.status == "running",
+                or_(IngestionJob.locked_at.is_(None), IngestionJob.locked_at < func.now() - STALE),
+            )
+        ).all()
+    for row in stale:
+        try:
+            record_failure(Claim(*row), "worker_stopped", try_again=True)
+        except ClaimLost:
+            pass  # it finished after all
+
+
+def run(should_stop: Callable[[float], bool]) -> None:
+    """Work until told to stop. should_stop waits for up to the given seconds."""
+    while not should_stop(0):
+        try:
+            rescue_stale_jobs()
+            busy = run_one()
+        except OperationalError:
+            log.exception("database unavailable")
+            busy = False
+        if not busy and should_stop(POLL_SECONDS):
+            return
+
+
+def main() -> None:
+    set_up_logging()
+    required("GEMINI_API_KEY")
+    storage.bucket()
+    with open_session() as db:
+        problem = problem_with_database(db)
+        if not problem and not db.scalar(text("SELECT to_regclass('ingestion_jobs') IS NOT NULL")):
+            problem = "The tables aren't there yet. Run the migrations."
+    if problem:
+        raise SystemExit(problem)
+
+    stopping = threading.Event()
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, lambda *_: stopping.set())  # finish the current document, then stop
+    log.info("worker started")
+    run(stopping.wait)
+    log.info("worker stopped")
+
+
+if __name__ == "__main__":
+    main()
