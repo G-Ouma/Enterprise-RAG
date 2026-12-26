@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from app.config import required
+from app.config import required, web_address
 
 LINK_SECONDS = 300
 
@@ -38,17 +38,24 @@ def make_client(endpoint: str | None):
 
 @cache
 def client():
-    return make_client(os.getenv("S3_ENDPOINT_URL") or None)
+    return make_client(web_address("S3_ENDPOINT_URL"))
 
 
 @cache
 def link_client():
     """Links are opened in a browser, which may reach the storage by another address than this server does."""
-    return make_client(os.getenv("S3_PUBLIC_URL") or os.getenv("S3_ENDPOINT_URL") or None)
+    return make_client(web_address("S3_PUBLIC_URL") or web_address("S3_ENDPOINT_URL"))
 
 
 def bucket() -> str:
     return required("S3_BUCKET")
+
+
+def check_settings() -> None:
+    """Creates both clients, which needs every setting but contacts nothing."""
+    bucket()
+    client()
+    link_client()
 
 
 def key_for(org_id: UUID, document_id: UUID) -> str:

@@ -1,5 +1,6 @@
 """Settings, read from the environment or a local .env file."""
 import os
+import re
 from decimal import Decimal
 
 from dotenv import load_dotenv
@@ -27,6 +28,14 @@ def required(name: str) -> str:
     if not value:
         raise RuntimeError(f"Set {name} in the environment or in .env (see .env.example).")
     return value
+
+
+def web_address(name: str) -> str | None:
+    """Never shows the value: a key pasted into the wrong setting would end up in the log."""
+    value = os.getenv(name, "").strip()
+    if value and not re.fullmatch(r"https?://[\w.-]+(:\d+)?(/\S*)?", value):
+        raise RuntimeError(f"{name} must be a web address starting with https:// or http://.")
+    return value or None
 
 
 def database_url(name: str) -> str:

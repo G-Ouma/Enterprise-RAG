@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app import db, main
+from app import db, main, storage
 from app.config import jwt_secret
 from app.db import problem_with_database
 from app.logs import log
@@ -47,6 +47,14 @@ def test_a_short_secret_is_refused(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "short")
     with pytest.raises(RuntimeError, match="at least 32"):
         jwt_secret()
+
+
+def test_a_key_pasted_as_the_storage_address_stops_the_start_and_stays_secret(monkeypatch):
+    storage.client.cache_clear()
+    monkeypatch.setenv("S3_ENDPOINT_URL", "pasted_secret_key")
+    with pytest.raises(RuntimeError, match="S3_ENDPOINT_URL must be a web address") as error, TestClient(app):
+        pass
+    assert "pasted_secret_key" not in str(error.value)
 
 
 def test_a_database_outage_is_a_503(api, monkeypatch):
