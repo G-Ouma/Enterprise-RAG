@@ -1,0 +1,42 @@
+# For running on your own computer. The passwords below are only for this private database.
+x-settings: &settings
+  OWNER_DATABASE_URL: postgresql+psycopg://postgres:postgres@database:5432/enterprise_rag
+  DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
+  WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:local-worker@database:5432/enterprise_rag
+
+services:
+  database:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: enterprise_rag
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres -d enterprise_rag
+      interval: 3s
+      retries: 20
+
+  # Updates the tables, then stops.
+  migrate:
+    build: .
+    image: enterprise-rag
+    command: sh -c "alembic upgrade head && python -m app.set_passwords"
+    environment: *settings
+    depends_on:
+      database:
+        condition: service_healthy
+
+  api:
+    image: enterprise-rag
+    environment:
+      DATABASE_URL: postgresql+psycopg://ekis_api:local-api@database:5432/enterprise_rag
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  database:
