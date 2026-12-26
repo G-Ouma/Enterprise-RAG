@@ -246,6 +246,32 @@ def test_a_busy_gemini_is_retried_three_times(api, acme, work, gemini):
     assert acme.status(api, document_id)["error"] is None
 
 
+def test_a_large_document_waits_for_gemini_and_carries_on(api, acme, gemini, monkeypatch):
+    monkeypatch.setattr(ai, "BATCH", 1)
+    content = files.pdf(*[part for n in range(4) for part in (files.text(f"Notice number {n}."), files.PageBreak())])
+    document_id = acme.upload(api, "large.pdf", content).json()["document_id"]
+    waits, busy, real = [], {1, 2, 4}, gemini.embed_documents
+    calls = iter(range(100))
+
+    def sometimes_busy(texts, title):
+        if next(calls) in busy:
+            raise ai.AIUnavailable("429 RESOURCE_EXHAUSTED")
+        return real(texts, title)
+
+    monkeypatch.setattr(ai, "embed_documents", sometimes_busy)
+    assert worker.run_one(lambda seconds: waits.append(seconds))
+    status = acme.status(api, document_id)
+    assert (status["status"], status["attempts"], waits) == ("ready", 1, [60, 60, 60])
+    assert len(gemini.texts) == len(chunks_of(acme, document_id)) == 4  # nothing was sent twice
+
+
+def test_a_gemini_that_stays_busy_ends_the_attempt(api, acme, gemini):
+    document_id = acme.upload(api, "a.pdf", SIMPLE).json()["document_id"]
+    gemini.error, waits = ai.AIUnavailable("429 RESOURCE_EXHAUSTED"), []
+    assert worker.run_one(lambda seconds: waits.append(seconds))
+    assert (acme.status(api, document_id)["status"], len(waits)) == ("queued", worker.MAX_WAITS)
+
+
 def test_an_unexpected_error_is_not_shown_to_the_user(api, acme, work, monkeypatch):
     document_id = acme.upload(api, "a.pdf", SIMPLE).json()["document_id"]
     monkeypatch.setattr(worker, "make_chunks", lambda blocks: 1 / 0)
@@ -268,7 +294,7 @@ def test_a_job_whose_worker_died_is_picked_up_again(api, acme, work):
 
     before = [chunk.id for chunk in chunks_of(acme, document_id)]
     with pytest.raises(worker.ClaimLost):
-        worker.process(dead)  # the first worker wakes up late and must not touch anything
+        worker.process(dead, lambda seconds: True)  # the first worker wakes up late and must not touch anything
     assert [chunk.id for chunk in chunks_of(acme, document_id)] == before
 
 

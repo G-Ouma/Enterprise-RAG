@@ -49,9 +49,9 @@ def client() -> genai.Client:
 def translated(error: Exception) -> Exception:
     """Google's errors as one of ours. Its library lets its HTTP client's own connection errors through."""
     if isinstance(error, errors.APIError):
-        return AIUnavailable() if error.code in RETRY_CODES else AIRefused(f"{error.code} {error.status}")
+        return (AIUnavailable if error.code in RETRY_CODES else AIRefused)(f"{error.code} {error.status}")
     if type(error).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
-        return AIUnavailable()
+        return AIUnavailable(type(error).__name__)
     return error
 
 
