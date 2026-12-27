@@ -132,6 +132,14 @@ def test_with_no_documents_gemini_is_not_asked_to_write(api, acme, gemini):
     assert gemini.prompts == []
 
 
+def test_a_documents_own_reference_numbers_cannot_pass_for_ours(api, acme, work, gemini):
+    acme.upload(api, "Brief.pdf", files.pdf(files.text("Conversion often fails [2, 4].")))
+    work()
+    reply = api.post("/v1/chat", json={"question": "Does it fail?", "stream": False}, headers=acme.headers).json()
+    assert "often fails (ref. 2, 4)." in gemini.prompts[0]
+    assert "often fails [2, 4]." in reply["citations"][0]["passage"]
+
+
 def test_markers_written_together_are_separated():
     assert chat.check_markers("Yes [1, 3] and [2]. See [2024].", ["a", "b"]) == (
         "Yes [1] and [2]. See [2024].", {1: "a", 2: "b"},
