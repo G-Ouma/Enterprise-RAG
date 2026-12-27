@@ -21,6 +21,7 @@ ANSWER_MODEL = "gemini-3.5-flash-lite"
 # US dollars per million tokens on the paid tier, December 2026: https://ai.google.dev/gemini-api/docs/pricing
 INPUT_PRICE, OUTPUT_PRICE = Decimal("0.30"), Decimal("2.50")
 ANSWER_PASSAGES = 8
+SEARCH_MODE = "dense"  # by meaning; "keyword" goes by words, and "hybrid" joins the two
 
 
 def required(name: str) -> str:

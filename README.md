@@ -12,7 +12,7 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 |---|---|---|
 | ✅ | 1. Foundation and tenancy | Organisation A gets nothing back when it asks for organisation B's records |
 | ✅ | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
-| | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
+| ✅ | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
 | ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
@@ -81,7 +81,7 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 ## How well it works
 
-`python -m evals.run` scores the system on a fixed test set: 30 made-up company documents and 50 questions. Many of the documents look alike on purpose, such as 12 supplier agreements and 3 price lists. 30 questions need one passage, 10 need two, and 10 can't be answered from the documents.
+`python -m evals.run` scores the system on a fixed test set: 35 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
 
 | Version | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
@@ -93,7 +93,7 @@ Both are single runs from 27 December 2026, so small differences in speed mean l
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
 
-`--search-only` scores just the search, for about 50 small requests. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+`--search-only` scores just the search, for about 100 small requests, and compares three ways of searching: by meaning, by keywords, and both joined. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
 
 Each run is saved in the `eval_runs` table with the commit and settings behind it. To run it on GitHub, add a repository secret named `GEMINI_API_KEY` and start **Evaluate** on the Actions tab. With that secret, pull requests that change the search get its scores too.
 

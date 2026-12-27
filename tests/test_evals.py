@@ -18,16 +18,17 @@ QUESTIONS = load_questions()
 
 def outcome(ranks, status=None, evidence=True, **more):
     question = next(question for question in QUESTIONS if bool(question.evidence) == evidence)
-    return run.Outcome(question, [], ranks, status, total_ms=100, cost=0.001, **more)
+    by_mode = dict.fromkeys(("dense", "keyword", "hybrid"), ranks)
+    return run.Outcome(question, [], ranks, by_mode, status, total_ms=100, cost=0.001, **more)
 
 
 # --- The test set ---
 
-def test_fifty_questions_of_the_three_planned_kinds():
+def test_a_hundred_questions_of_the_three_planned_kinds():
     kinds = [min(len(question.evidence), 2) for question in QUESTIONS]
-    assert (kinds.count(1), kinds.count(2), kinds.count(0)) == (30, 10, 10)
-    assert [question.id for question in QUESTIONS] == list(range(1, 51))
-    assert len({question.question for question in QUESTIONS}) == 50
+    assert (kinds.count(1), kinds.count(2), kinds.count(0)) == (60, 20, 20)
+    assert [question.id for question in QUESTIONS] == list(range(1, 101))
+    assert len({question.question for question in QUESTIONS}) == 100
     assert all(bool(question.answer) == bool(question.evidence) for question in QUESTIONS)
 
 
@@ -45,8 +46,12 @@ def test_every_label_points_at_exactly_one_chunk():
 # --- The scores ---
 
 def test_search_scores():
-    metrics = run.score([outcome([1]), outcome([4, 2]), outcome([1, 6]), outcome([None]), outcome([], evidence=False)])
-    assert metrics == {"recall_at_5": 0.625, "mrr": 0.625}  # (1 + 1 + 0.5 + 0) / 4 and (1 + 1/2 + 1 + 0) / 4
+    outcomes = [outcome([1]), outcome([4, 2]), outcome([1, 6]), outcome([None]), outcome([], evidence=False)]
+    for each in outcomes:
+        each.ranks_by_mode["keyword"] = [1 for _ in each.evidence_ranks]
+    metrics = run.score(outcomes)
+    assert (metrics["recall_at_5"], metrics["mrr"]) == (0.625, 0.625)  # (1 + 1 + 0.5 + 0) / 4, (1 + 1/2 + 1 + 0) / 4
+    assert (metrics["dense_mrr"], metrics["keyword_mrr"], metrics["keyword_recall_at_5"]) == (0.625, 1.0, 1.0)
 
 
 def test_answer_scores():
@@ -76,7 +81,7 @@ def evaluate(gemini, monkeypatch, tmp_path):
 
 def test_two_runs_give_the_same_search_scores_and_leave_nothing_behind(evaluate):
     first, second = evaluate("--search-only"), evaluate("--search-only")
-    assert first["metrics"] == second["metrics"] and set(first["metrics"]) == {"recall_at_5", "mrr"}
+    assert first["metrics"] == second["metrics"] and len(first["metrics"]) == 8  # both scores, then again for each mode
     assert first["questions"] == second["questions"]
     assert first["dataset"] == VERSION and re.match(r"[0-9a-f]{40}", first["git_sha"])
     with SessionLocal() as db:
