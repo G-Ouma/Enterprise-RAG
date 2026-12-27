@@ -93,7 +93,9 @@ Both are single runs from 27 December 2026, so small differences in speed mean l
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
 
-`--search-only` scores just the search, for about 100 small requests, and compares three ways of searching: by meaning, by keywords, and both joined. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+`--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+
+The first run asks Gemini for about 320 vectors, and its free tier allows 1,000 a day. Later runs reuse them from `evals/downloads`, and only ask for texts that changed. Answers always send their question again, so that the times are real.
 
 Each run is saved in the `eval_runs` table with the commit and settings behind it. To run it on GitHub, add a repository secret named `GEMINI_API_KEY` and start **Evaluate** on the Actions tab. With that secret, pull requests that change the search get its scores too.
 

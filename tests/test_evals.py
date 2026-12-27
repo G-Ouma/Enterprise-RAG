@@ -11,6 +11,7 @@ from app.models import EvalRun
 from evals import run
 from evals.dataset import VERSION, holds, load_documents, load_questions
 from evals.judge import Judge, score as judge_score
+from evals.vectors import saved_vectors
 from tests.conftest import owner
 
 QUESTIONS = load_questions()
@@ -107,6 +108,41 @@ def test_a_full_run_waits_for_a_busy_gemini(evaluate, gemini, monkeypatch):
     assert waits == [60]
     assert (report["metrics"]["refused_unanswerable"], report["metrics"]["refused_answerable"]) == (0, 0)
     assert all(question["status"] == "answered" for question in report["questions"])
+
+
+def test_a_used_up_daily_limit_stops_the_run_at_once(evaluate, gemini, monkeypatch):
+    def used_up(*_):
+        raise ai.DailyLimitReached
+
+    monkeypatch.setattr(run, "sleep", lambda seconds: pytest.fail("it waited"))
+    monkeypatch.setattr(ai, "write", used_up)
+    with pytest.raises(ai.DailyLimitReached):
+        evaluate()
+    monkeypatch.setattr(ai, "embed_documents", used_up)
+    with pytest.raises(ai.DailyLimitReached):
+        evaluate("--search-only")
+
+
+def test_vectors_are_only_asked_for_once(monkeypatch, tmp_path):
+    asked = []
+
+    def embed(texts):
+        if "too many" in texts:
+            raise ai.DailyLimitReached
+        asked.extend(texts)
+        return [[len(text) / 3] * 4 for text in texts]
+
+    monkeypatch.setattr(ai, "embed", embed)
+    file = tmp_path / "downloads" / "vectors.npz"
+    with saved_vectors(file):
+        first = ai.embed(["one", "three", "one"])
+    with pytest.raises(ai.DailyLimitReached), saved_vectors(file):
+        ai.embed(["three", "four"])
+        ai.embed(["too many"])
+    with saved_vectors(file):
+        assert ai.embed(["one", "three", "one"]) == first and ai.embed(["four"])
+    assert asked == ["one", "three", "four"] and ai.embed is embed
+    assert first[0] == first[2] != first[1]
 
 
 # --- The judge ---

@@ -32,6 +32,7 @@ from app.models import Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
 from evals.dataset import VERSION, Question, holds, load_documents, load_questions
+from evals.vectors import saved_vectors
 
 SEARCH_DEPTH = 20
 MAX_WAITS = 10
@@ -57,6 +58,9 @@ def patiently(call: Callable[[], Returned]) -> Returned:
     for _ in range(MAX_WAITS):
         try:
             return call()
+        except ai.DailyLimitReached:
+            print("Gemini's limit for today is used up. Try again tomorrow.", flush=True)
+            raise
         except ai.AIUnavailable:
             print("Gemini is busy or over its limit. Waiting a minute.", flush=True)
             sleep(60)
@@ -130,7 +134,7 @@ def answer(member: Member, outcome: Outcome) -> None:
         attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms)
         for name, data in attempt.events():
             if name == "error" and data["code"] == "ai_unavailable":
-                raise ai.AIUnavailable
+                raise attempt.failure
             if name == "error":
                 outcome.status = "failed"
             if name == "done":
@@ -225,9 +229,11 @@ def main() -> None:
             text = json.dumps({**report, "questions": [details(outcome) for outcome in outcomes]}, indent=2, ensure_ascii=False)
             options.output.write_text(text + "\n", encoding="utf-8")
 
-    member = set_up()
+    with saved_vectors():
+        member = set_up()
     try:
-        outcomes = [search(member, question) for question in load_questions()]
+        with saved_vectors():
+            outcomes = [search(member, question) for question in load_questions()]
         save(outcomes)
         if not options.search_only:
             for outcome in outcomes:

@@ -56,6 +56,8 @@ PASSAGE = (
 def nearest_passages(db: Session, org_id: UUID, vector: list[float], limit: int) -> list[Passage]:
     # Without this, the index can stop before it has met enough of a small organisation's passages.
     db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    # At the default of 40 the index now and then misses a close passage, and which one varies from build to build.
+    db.execute(text("SET LOCAL hnsw.ef_search = 200"))
     nearest = (
         select(Chunk.id, Chunk.embedding.cosine_distance(vector).label("distance"))
         # Vectors from different models can't be compared.

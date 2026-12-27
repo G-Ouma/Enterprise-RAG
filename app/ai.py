@@ -20,6 +20,10 @@ class AIUnavailable(Exception):
     """Gemini is busy, over its limit or unreachable. The same request may work later."""
 
 
+class DailyLimitReached(AIUnavailable):
+    """Trying again only helps after midnight in California, when Google counts from zero again."""
+
+
 class AIRefused(Exception):
     """The key, the settings or the request itself is wrong. Trying again won't help."""
 
@@ -49,6 +53,8 @@ def client() -> genai.Client:
 def translated(error: Exception) -> Exception:
     """Google's errors as one of ours. Its library lets its HTTP client's own connection errors through."""
     if isinstance(error, errors.APIError):
+        if error.code == 429 and "PerDay" in str(error.details):  # part of the name Google gives such a limit
+            return DailyLimitReached(f"{error.code} {error.status}, daily limit")
         return (AIUnavailable if error.code in RETRY_CODES else AIRefused)(f"{error.code} {error.status}")
     if type(error).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
         return AIUnavailable(type(error).__name__)

@@ -99,6 +99,7 @@ class Answer:
     def __init__(self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int):
         self.member, self.question, self.passages, self.started = member, question, passages, started
         self.usage = ai.Usage()
+        self.failure: ai.AIUnavailable | None = None
         self.run = QueryRun(
             id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=question, retrieval_ms=retrieval_ms,
             config=CONFIG,
@@ -121,7 +122,8 @@ class Answer:
             for piece in hold_back_no_answer(ai.write(SYSTEM, make_prompt(self.question, self.passages), self.usage)):
                 written += piece
                 yield "token", {"text": piece}
-        except ai.AIUnavailable:
+        except ai.AIUnavailable as unavailable:
+            self.failure = unavailable
             error = AI_UNAVAILABLE
         except ai.AIRefused as refused:
             log.error("gemini refused", extra={"fields": {"reason": str(refused)}})
