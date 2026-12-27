@@ -10,7 +10,7 @@ from sqlalchemy import func, select, text, update
 
 from app import ai, extract, limits, storage, worker
 from app.db import organisation_session
-from app.models import Chunk, Document, IngestionJob
+from app.models import Chunk, Document, IngestionJob, SavedEmbedding
 from tests import files
 from tests.conftest import owner
 
@@ -263,6 +263,86 @@ def test_a_large_document_waits_for_gemini_and_carries_on(api, acme, gemini, mon
     status = acme.status(api, document_id)
     assert (status["status"], status["attempts"], waits) == ("ready", 1, [60, 60, 60])
     assert len(gemini.texts) == len(chunks_of(acme, document_id)) == 4  # nothing was sent twice
+
+
+def pages(count):
+    return files.pdf(
+        *[part for n in range(count) for part in (files.text(f"Notice number {n}."), files.PageBreak())]
+    )
+
+
+def saved(account):
+    with owner.connect() as connection:
+        return connection.scalar(
+            select(func.count()).select_from(SavedEmbedding).where(SavedEmbedding.org_id == account.org_id)
+        )
+
+
+@pytest.fixture
+def limited(gemini, monkeypatch):
+    """Gemini accepts two batches of one text, then its limit is used up until a test sets left again."""
+    monkeypatch.setattr(ai, "BATCH", 1)
+    real, limit = gemini.embed_documents, {"left": 2}
+
+    def embed_documents(texts, title):
+        if not limit["left"]:
+            raise ai.AIUnavailable("429 RESOURCE_EXHAUSTED")
+        limit["left"] -= 1
+        return real(texts, title)
+
+    monkeypatch.setattr(ai, "embed_documents", embed_documents)
+    return limit
+
+
+def test_a_later_attempt_carries_on_from_the_last_batch(api, acme, zenith, work, gemini, limited):
+    document_id = acme.upload(api, "large.pdf", pages(5)).json()["document_id"]
+    work()
+    assert (acme.status(api, document_id)["status"], saved(acme)) == ("queued", 2)
+    assert chunks_of(acme, document_id) == []  # half a document can't be searched
+
+    limited["left"] = 1
+    for _ in range(2):  # the second and third attempts
+        make_due()
+        work()
+    assert (acme.status(api, document_id)["status"], saved(acme), saved(zenith)) == ("failed", 3, 0)
+
+    limited["left"] = 100
+    api.post(f"/v1/documents/{document_id}/reprocess", headers=acme.headers)  # the Try again button
+    work()
+    found = chunks_of(acme, document_id)
+    assert (acme.status(api, document_id)["status"], len(found), saved(acme)) == ("ready", 5, 0)
+    assert len(gemini.texts) == 5  # nothing was sent twice
+    for chunk in found:  # each passage has its own vector, not a neighbour's
+        assert list(chunk.embedding) == pytest.approx(gemini.vector(chunk.content), abs=1e-4)
+
+
+def test_embeddings_saved_for_another_model_are_not_used(api, acme, work, gemini, limited, monkeypatch):
+    document_id = acme.upload(api, "large.pdf", pages(3)).json()["document_id"]
+    work()
+    assert saved(acme) == 2
+    monkeypatch.setattr(worker, "EMBEDDING_MODEL", "a-newer-model")
+    limited["left"] = 100
+    make_due()
+    work()
+    assert (acme.status(api, document_id)["status"], len(gemini.texts), saved(acme)) == ("ready", 5, 0)
+
+
+def test_deleting_a_half_finished_document_deletes_its_saved_embeddings(api, acme, work, limited):
+    document_id = acme.upload(api, "large.pdf", pages(3)).json()["document_id"]
+    work()
+    assert saved(acme) == 2
+    assert api.delete(f"/v1/documents/{document_id}", headers=acme.headers).status_code == 204
+    assert saved(acme) == 0
+
+
+def test_a_worker_that_lost_its_job_saves_nothing(api, acme, gemini):
+    acme.upload(api, "a.pdf", SIMPLE)
+    claim = worker.claim_next()
+    with owner.begin() as connection:
+        connection.execute(text("UPDATE ingestion_jobs SET attempts = attempts + 1"))
+    with pytest.raises(worker.ClaimLost):
+        worker.save_embeddings(claim, {"x": gemini.vector("x")})
+    assert saved(acme) == 0
 
 
 def test_a_gemini_that_stays_busy_ends_the_attempt(api, acme, gemini):
