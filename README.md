@@ -4,7 +4,7 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 3 of 7.** You can upload PDF and Word files and get cited answers. Putting it online is the last step of this milestone.
+> **Status: milestone 4 of 7.** You can upload PDF and Word files and get cited answers, and a fixed test set scores how good they are.
 
 ## Milestones
 
@@ -85,7 +85,7 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 | Search | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
-| By meaning only | not measured yet | | | | | |
+| By meaning only, 27 December 2026 | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
 
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
