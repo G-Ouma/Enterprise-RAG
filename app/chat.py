@@ -96,13 +96,16 @@ def chat(body: ChatRequest, member: CurrentMember):
 
 
 class Answer:
-    def __init__(self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int):
+    def __init__(
+        self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int,
+        model: str = ANSWER_MODEL,
+    ):
         self.member, self.question, self.passages, self.started = member, question, passages, started
-        self.usage = ai.Usage()
+        self.usage = ai.Usage(model)
         self.failure: ai.AIUnavailable | None = None
         self.run = QueryRun(
             id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=question, retrieval_ms=retrieval_ms,
-            config=CONFIG,
+            config={**CONFIG, "answer_model": model},
         )
         self.conversation_id, self.message_id = uuid4(), uuid4()
 
