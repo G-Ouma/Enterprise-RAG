@@ -13,7 +13,7 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 | ✅ | 1. Foundation and tenancy | Organisation A gets nothing back when it asks for organisation B's records |
 | ✅ | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
 | | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
-| | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
+| ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
 | | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup |
@@ -83,9 +83,12 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 `python -m evals.run` scores the system on a fixed test set: 30 made-up company documents and 50 questions. Many of the documents look alike on purpose, such as 12 supplier agreements and 3 price lists. 30 questions need one passage, 10 need two, and 10 can't be answered from the documents.
 
-| Search | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
+| Version | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
-| By meaning only, 27 December 2026 | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
+| Search by meaning only | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
+| New instructions for broad questions and dates | 0.988 | 0.929 | 0 of 40 | 8 of 10 | 3.2 s | $0.00036 |
+
+Both are single runs from 27 December 2026, so small differences in speed mean little. The two questions that should have been refused ask what suppliers charge or allow, and the answers wrongly use the company's own price list.
 
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
