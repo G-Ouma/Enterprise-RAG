@@ -2,6 +2,7 @@
 
 Jobs wait in PostgreSQL, so nothing is lost in a restart, and several workers can share the queue.
 """
+import hashlib
 import signal
 import threading
 from collections.abc import Callable, Iterator
@@ -11,6 +12,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import delete, exists, func, insert, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert as insert_new
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -19,7 +21,7 @@ from app.config import EMBEDDING_MODEL, required
 from app.db import problem_with_database, sessions
 from app.extract import ChunkText, UnreadableFile, extract, make_chunks
 from app.logs import log, set_up_logging
-from app.models import Chunk, Document, IngestionJob
+from app.models import Chunk, Document, IngestionJob, SavedEmbedding
 
 MAX_ATTEMPTS = 3
 STALE = timedelta(minutes=10)  # a running job with no sign of life for this long lost its worker
@@ -98,7 +100,10 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
     chunks = make_chunks(blocks)
 
     # Each batch is also a sign of life.
-    vectors = embed(chunks, document.filename, lambda: enter_stage(claim, "embedding"), should_stop)
+    vectors = embed(
+        chunks, document.filename, lambda: enter_stage(claim, "embedding"), should_stop,
+        load_embeddings(claim), lambda new: save_embeddings(claim, new),
+    )
 
     enter_stage(claim, "storing")
     with open_session(claim.org_id) as db:
@@ -106,6 +111,7 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
         update_job(db, claim, status="succeeded", finished_at=func.now())
         db.execute(delete(Chunk).where(Chunk.document_id == claim.document_id))
         add_chunks(db, claim.org_id, claim.document_id, chunks, vectors)
+        db.execute(delete(SavedEmbedding).where(SavedEmbedding.document_id == claim.document_id))
         db.execute(
             update(Document).where(Document.id == claim.document_id).values(status="ready", page_count=pages)
         )
@@ -116,23 +122,58 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
 def embed(
     chunks: list[ChunkText], title: str, before_batch: Callable[[], None] = lambda: None,
     should_stop: Callable[[float], bool] = lambda seconds: True,
+    saved: dict[str, list[float]] | None = None, save: Callable[[dict[str, list[float]]], None] = lambda new: None,
 ) -> list[list[float]]:
-    """While Gemini is busy, wait and carry on with the same batch: starting again would use up its limit again."""
-    vectors, waits = [], 0
-    while len(vectors) < len(chunks):
+    """One vector for each chunk. Those in saved, from an earlier attempt, aren't asked for again.
+
+    While Gemini is busy, wait and carry on with the same batch: starting again would use up its limit again.
+    """
+    texts = {fingerprint(text): text for text in map(with_section, chunks)}
+    vectors, waits = dict(saved or {}), 0
+    left = [key for key in texts if key not in vectors]
+    while left:
         before_batch()
-        batch = chunks[len(vectors):len(vectors) + ai.BATCH]
+        batch = left[:ai.BATCH]
         try:
-            vectors += ai.embed_documents([with_section(chunk) for chunk in batch], title)
-            waits = 0
+            new = dict(zip(batch, ai.embed_documents([texts[key] for key in batch], title), strict=True))
         except ai.AIUnavailable as error:
             log.warning("gemini is busy", extra={"fields": {
-                "reason": str(error), "chunks_done": len(vectors), "chunks": len(chunks),
+                "reason": str(error), "chunks_done": len(texts) - len(left), "chunks": len(texts),
             }})
             if waits == MAX_WAITS or should_stop(BUSY_SECONDS):
                 raise
             waits += 1
-    return vectors
+        else:
+            save(new)
+            vectors |= new
+            left, waits = left[ai.BATCH:], 0
+    return [vectors[fingerprint(with_section(chunk))] for chunk in chunks]
+
+
+def fingerprint(text: str) -> str:
+    """Changes with the text or the model, so an embedding saved before a change in either isn't used after it."""
+    return hashlib.sha256(f"{EMBEDDING_MODEL}\n{text}".encode()).hexdigest()
+
+
+def load_embeddings(claim: Claim) -> dict[str, list[float]]:
+    with open_session(claim.org_id) as db:
+        rows = db.execute(
+            select(SavedEmbedding.fingerprint, SavedEmbedding.embedding)
+            .where(SavedEmbedding.document_id == claim.document_id)
+        ).all()
+    if rows:
+        log.info("carrying on", extra={"fields": {**fields(claim), "chunks_saved": len(rows)}})
+    return {key: vector for key, vector in rows}
+
+
+def save_embeddings(claim: Claim, new: dict[str, list[float]]) -> None:
+    with open_session(claim.org_id) as db:
+        update_job(db, claim, locked_at=func.now())
+        db.execute(insert_new(SavedEmbedding).on_conflict_do_nothing(), [
+            {"org_id": claim.org_id, "document_id": claim.document_id, "fingerprint": key, "embedding": vector}
+            for key, vector in new.items()
+        ])
+        db.commit()
 
 
 def add_chunks(

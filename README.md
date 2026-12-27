@@ -40,7 +40,9 @@ Organisations, users, memberships and refresh tokens have no such policy, becaus
 3. It splits each page or section into overlapping chunks of up to about 512 tokens, and Gemini turns each one into a vector for searching by meaning.
 4. All the chunks are saved in one step, so a search never sees half a document.
 
-If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. If a worker stops part-way, another one picks the job up after 10 minutes. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
+Gemini's vectors are kept as each batch of 32 finishes, apart from the chunks that a search reads. A later attempt asks only for the ones still missing, and the kept copies are deleted once the document is ready.
+
+If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. After that, **Try again** on the Documents page carries on from the last finished batch. If a worker stops part-way, another one picks the job up after 10 minutes. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
 
 Uploading the same file twice returns the document that's already there, even under a new name.
 
@@ -142,7 +144,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.
-- A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it.
+- A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
 - Nothing slows down repeated sign-in attempts yet. Rate limits come in milestone 7, so don't put it online for real users before then.
 - Each user belongs to one organisation, and an admin can't add colleagues until milestone 7.

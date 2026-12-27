@@ -151,6 +151,20 @@ class Chunk(Base):
     )
 
 
+class SavedEmbedding(Base):
+    """A finished embedding of a document that is still being processed, so that a later attempt can carry on."""
+
+    __tablename__ = "saved_embeddings"
+    __table_args__ = (
+        ForeignKeyConstraint(["org_id", "document_id"], ["documents.org_id", "documents.id"], ondelete="CASCADE"),
+    )
+
+    org_id: Mapped[UUID]
+    document_id: Mapped[UUID] = mapped_column(primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(primary_key=True)  # of the text and the model
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_SIZE))
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (

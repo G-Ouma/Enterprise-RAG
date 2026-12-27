@@ -295,12 +295,19 @@ async function documentsPage(page) {
         await showList();
       }),
     }, "Delete");
+    const retry = item.status === "failed" && el("button", {
+      type: "button", className: "plain small",
+      onclick: action(async () => {
+        await api(`documents/${item.id}/reprocess`, { method: "POST" });
+        await showList();
+      }),
+    }, "Try again");
     return el("tr", {},
       el("td", {}, item.filename, failure && el("div", { className: "bad small" }, failure)),
       el("td", {}, String(item.page_count ?? "")),
       el("td", { className: "when" }, new Date(item.created_at).toLocaleDateString(undefined, { dateStyle: "medium" })),
       el("td", {}, STATUS[item.status]),
-      el("td", { className: "act" }, openButton(item.id, "Open"), remove));
+      el("td", { className: "act" }, retry, openButton(item.id, "Open"), remove));
   }
 
   page.replaceChildren(el("div", { className: "stack" },
