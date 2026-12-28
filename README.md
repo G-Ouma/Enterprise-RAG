@@ -106,7 +106,9 @@ Search by meaning already finds the exact codes and names. Joining keywords push
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
 
-`--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+`--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--compare` also has the other models in `app/config.py` answer from the same passages, and shows their refusals, speed and cost side by side. Gemini 3.8 Flash gives only 20 free answers a day, so it gets 20 of the harder questions.
+
+`--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
 
 The first run asks Gemini for about 320 vectors, and its free tier allows 1,000 a day. Later runs reuse them from `evals/downloads`, and only ask for texts that changed. Answers always send their question again, so that the times are real.
 

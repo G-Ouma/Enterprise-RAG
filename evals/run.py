@@ -2,6 +2,7 @@
 
     python -m evals.run --search-only    finding the right passages; cheap, for every change to the pipeline
     python -m evals.run                  also writes the answers, to score refusals, speed and cost
+    python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
 
 It uses the database and Gemini key from your settings, works in an organisation of its own, and deletes that at the end.
@@ -14,8 +15,9 @@ import math
 import os
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from statistics import median
 from time import perf_counter, sleep
 from typing import TypeVar, get_args
 from uuid import uuid4
@@ -25,7 +27,7 @@ from sqlalchemy import delete
 from app import ai
 from app.auth import Member
 from app.chat import CONFIG, Answer
-from app.config import ANSWER_PASSAGES, SEARCH_MODE
+from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.models import Document, EvalRun, Membership, Organisation, User
@@ -37,6 +39,14 @@ from evals.vectors import saved_vectors
 SEARCH_DEPTH = 20
 MAX_WAITS = 10
 
+# Free answers a minute for each model. Going faster means being refused and trying again, which would spoil the times.
+PER_MINUTE = {"gemini-3.8-flash": 5}
+USUAL_PER_MINUTE = 15
+# This one also gives only 20 free answers a day, so it gets the questions where a better model could make a difference:
+# half can't be answered from the documents, and the others need care with dates, prices or everyday wording.
+FEW_A_DAY = {"gemini-3.8-flash"}
+SAMPLE = {22, 34, 37, 39, 66, 72, 78, 81, 84, 88} | {41, 43, 45, 47, 49, 91, 93, 95, 97, 99}
+
 Returned = TypeVar("Returned")
 
 
@@ -46,6 +56,7 @@ class Outcome:
     passages: list[Passage]
     evidence_ranks: list[int | None]  # where each piece of evidence was found, None if it wasn't
     ranks_by_mode: dict[str, list[int | None]] = field(default_factory=dict)  # the same, for each way of searching
+    search: tuple[list[Passage], int] | None = None  # what the answer is written from, and how long finding it took
     status: str | None = None
     answer: str = ""
     total_ms: int | None = None
@@ -126,12 +137,15 @@ def evidence_ranks(question: Question, passages: list[Passage]) -> list[int | No
     ]
 
 
-def answer(member: Member, outcome: Outcome) -> None:
+def answer(member: Member, outcome: Outcome, model: str) -> None:
+    if not outcome.search:
+        # Searches again, so that the time is what a person would wait. Every model gets the same passages and time.
+        outcome.search = patiently(lambda: find(member, outcome.question.question, ANSWER_PASSAGES))
+    passages, retrieval_ms = outcome.search
+
     def ask() -> None:
-        # Searches again, so that the time is what a person would wait.
-        started = perf_counter()
-        passages, retrieval_ms = find(member, outcome.question.question, ANSWER_PASSAGES)
-        attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms)
+        started = perf_counter() - retrieval_ms / 1000
+        attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms, model)
         for name, data in attempt.events():
             if name == "error" and data["code"] == "ai_unavailable":
                 raise attempt.failure
@@ -142,6 +156,29 @@ def answer(member: Member, outcome: Outcome) -> None:
         outcome.total_ms, outcome.cost = attempt.run.total_ms, float(attempt.run.cost_usd)
 
     patiently(ask)
+
+
+def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outcome]:
+    """What the model made of each question. Shorter than asked if another model's free limit for the day runs out."""
+    done = []
+    for outcome in outcomes:
+        started = perf_counter()
+        reply = replace(outcome)
+        try:
+            answer(member, reply, model)
+        except ai.DailyLimitReached:
+            if model == ANSWER_MODEL:
+                raise
+            break
+        outcome.search = reply.search
+        done.append(reply)
+        print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
+        pause(60 / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
+    return done
+
+
+def pause(seconds: float) -> None:
+    sleep(max(0, seconds))
 
 
 def mean(values: list[float]) -> float | None:
@@ -165,23 +202,41 @@ def search_scores(ranks_by_question: list[list[int | None]]) -> dict[str, float 
     }
 
 
-def score(outcomes: list[Outcome]) -> dict:
+def answer_scores(outcomes: list[Outcome]) -> dict:
     answerable = [outcome for outcome in outcomes if outcome.question.evidence]
     unanswerable = [outcome for outcome in outcomes if not outcome.question.evidence]
+    return {
+        "refused_unanswerable": sum(outcome.status == "insufficient_evidence" for outcome in unanswerable),
+        "unanswerable": len(unanswerable),
+        "refused_answerable": sum(outcome.status == "insufficient_evidence" for outcome in answerable),
+        "answerable": len(answerable),
+        "failed": sum(outcome.status == "failed" for outcome in outcomes),
+        "median_ms": round(median(outcome.total_ms for outcome in outcomes)),
+        "p95_ms": percentile_95([outcome.total_ms for outcome in outcomes]),
+        "cost_usd_per_question": round(sum(outcome.cost for outcome in outcomes) / len(outcomes), 6),
+    }
+
+
+def compare(replies: dict[str, list[Outcome]]) -> dict[str, dict]:
+    """Each model's scores on all it answered, and on the questions that every model answered."""
+    shared = set.intersection(*({outcome.question.id for outcome in done} for done in replies.values()))
+    return {
+        name: {
+            model: answer_scores(chosen) for model, done in replies.items()
+            if (chosen := [outcome for outcome in done if outcome.question.id in ids])
+        }
+        for name, ids in (("all", {question.id for question in load_questions()}), ("shared", shared))
+    }
+
+
+def score(outcomes: list[Outcome]) -> dict:
+    answerable = [outcome for outcome in outcomes if outcome.question.evidence]
     metrics = search_scores([outcome.evidence_ranks for outcome in answerable])
     for mode in get_args(Mode):
         scores = search_scores([outcome.ranks_by_mode[mode] for outcome in answerable])
         metrics |= {f"{mode}_{name}": value for name, value in scores.items()}
     if all(outcome.status for outcome in outcomes):
-        metrics |= {
-            "refused_unanswerable": sum(outcome.status == "insufficient_evidence" for outcome in unanswerable),
-            "unanswerable": len(unanswerable),
-            "refused_answerable": sum(outcome.status == "insufficient_evidence" for outcome in answerable),
-            "answerable": len(answerable),
-            "failed": sum(outcome.status == "failed" for outcome in outcomes),
-            "p95_ms": percentile_95([outcome.total_ms for outcome in outcomes]),
-            "cost_usd_per_question": round(sum(outcome.cost for outcome in outcomes) / len(outcomes), 6),
-        }
+        metrics |= answer_scores(outcomes)
     judged = [outcome.ragas for outcome in outcomes if outcome.ragas]
     if judged:
         metrics |= {f"ragas_{name}": mean([scores[name] for scores in judged]) for name in judged[0]}
@@ -212,9 +267,12 @@ def details(outcome: Outcome) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--search-only", action="store_true")
+    parser.add_argument("--compare", action="store_true")
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
     options = parser.parse_args()
+    if options.compare and options.search_only:
+        parser.error("Models are compared by their answers, so --compare can't be used with --search-only")
     if options.ragas:
         if options.search_only:
             parser.error("Ragas judges the answers, so it can't be used with --search-only")
@@ -236,10 +294,20 @@ def main() -> None:
             outcomes = [search(member, question) for question in load_questions()]
         save(outcomes)
         if not options.search_only:
-            for outcome in outcomes:
-                answer(member, outcome)
-                print(f"{outcome.question.id:3}. {outcome.question.question}\n    {outcome.answer or outcome.status}", flush=True)
+            replies = {ANSWER_MODEL: answer_all(member, outcomes, ANSWER_MODEL)}
+            outcomes = replies[ANSWER_MODEL]
             save(outcomes)
+            for model in ANSWER_PRICES if options.compare else ():
+                if model != ANSWER_MODEL:
+                    print(f"\n{model}", flush=True)
+                    few = [outcome for outcome in outcomes if outcome.question.id in SAMPLE]
+                    replies[model] = answer_all(member, few if model in FEW_A_DAY else outcomes, model)
+            if options.compare:
+                report["models"] = {
+                    "scores": compare(replies),
+                    "answers": {model: [details(outcome) for outcome in done] for model, done in replies.items()},
+                }
+                save(outcomes)
         if options.ragas:
             for outcome in outcomes:
                 if outcome.question.answer and outcome.status == "answered":
@@ -253,7 +321,7 @@ def main() -> None:
         clean_up(member)
 
     with SessionLocal() as db:
-        db.add(EvalRun(**report))
+        db.add(EvalRun(**{name: value for name, value in report.items() if name != "models"}))
         db.commit()
     print()
     for outcome in outcomes:
@@ -263,6 +331,10 @@ def main() -> None:
     print()
     for name, value in report["metrics"].items():
         print(f"{name:24} {value}")
+    for name, models in report.get("models", {}).get("scores", {}).items():
+        print(f"\n{'Every question a model answered' if name == 'all' else 'Only questions every model answered'}")
+        for model, metrics in models.items():
+            print(f"{model:24} {metrics}")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select, text
 
 from app import ai
+from app.config import ANSWER_PRICES
 from app.db import SessionLocal
 from app.extract import extract, make_chunks
 from app.models import EvalRun
@@ -20,7 +21,7 @@ QUESTIONS = load_questions()
 def outcome(ranks, status=None, evidence=True, **more):
     question = next(question for question in QUESTIONS if bool(question.evidence) == evidence)
     by_mode = dict.fromkeys(("dense", "keyword", "hybrid"), ranks)
-    return run.Outcome(question, [], ranks, by_mode, status, total_ms=100, cost=0.001, **more)
+    return run.Outcome(question, [], ranks, by_mode, status=status, total_ms=100, cost=0.001, **more)
 
 
 # --- The test set ---
@@ -73,6 +74,7 @@ def test_answer_scores():
 def evaluate(gemini, monkeypatch, tmp_path):
     def start(*options):
         file = tmp_path / "results.json"
+        monkeypatch.setattr(run, "pause", lambda seconds: None)
         monkeypatch.setattr("sys.argv", ["run", *options, "--output", str(file)])
         run.main()
         return json.loads(file.read_text(encoding="utf-8"))
@@ -108,6 +110,36 @@ def test_a_full_run_waits_for_a_busy_gemini(evaluate, gemini, monkeypatch):
     assert waits == [60]
     assert (report["metrics"]["refused_unanswerable"], report["metrics"]["refused_answerable"]) == (0, 0)
     assert all(question["status"] == "answered" for question in report["questions"])
+
+
+def test_models_are_compared_on_the_same_passages(evaluate, gemini, monkeypatch):
+    asked, searches, embed = [], [], gemini.embed_question
+
+    def write(system, prompt, usage):
+        asked.append((usage.model, prompt))
+        if usage.model == "gemini-3.8-flash" and len(asked) == 200 + 15:
+            raise ai.DailyLimitReached
+        usage.input_tokens, usage.output_tokens = 1000, 100
+        yield "NO_ANSWER" if usage.model == "gemini-3.1-flash-lite" else "Yes [1]."
+
+    monkeypatch.setattr(ai, "write", write)
+    monkeypatch.setattr(ai, "embed_question", lambda question: searches.append(question) or embed(question))
+    report = evaluate("--compare")
+    assert len(searches) == 200  # once to score the search and once for the answers, however many models there are
+    prompts = [{prompt for model, prompt in asked if model == name} for name in list(ANSWER_PRICES)]
+    assert prompts[0] == prompts[1] > prompts[2]
+
+    everything, shared = (list(report["models"]["scores"][name].values()) for name in ("all", "shared"))
+    assert [scores["answerable"] + scores["unanswerable"] for scores in everything] == [100, 100, 14]
+    assert [scores["answerable"] + scores["unanswerable"] for scores in shared] == [14, 14, 14]
+    assert [scores["refused_answerable"] for scores in everything] == [0, 80, 0]
+    assert [scores["cost_usd_per_question"] for scores in shared] == [0.00055, 0.0004, 0.00225]
+    assert report["metrics"]["refused_unanswerable"] == 0  # the usual model's own scores stay where they were
+
+
+def test_the_sample_is_half_unanswerable():
+    sample = [question for question in QUESTIONS if question.id in run.SAMPLE]
+    assert len(sample) == 20 and sum(question.answer is None for question in sample) == 10
 
 
 def test_a_used_up_daily_limit_stops_the_run_at_once(evaluate, gemini, monkeypatch):

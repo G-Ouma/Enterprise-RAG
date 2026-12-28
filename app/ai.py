@@ -10,7 +10,7 @@ from functools import cache
 from google import genai
 from google.genai import errors, types
 
-from app.config import ANSWER_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, INPUT_PRICE, OUTPUT_PRICE, required
+from app.config import ANSWER_MODEL, ANSWER_PRICES, EMBEDDING_MODEL, EMBEDDING_SIZE, required
 
 BATCH = 32
 RETRY_CODES = [408, 429, 500, 502, 503, 504]
@@ -30,12 +30,16 @@ class AIRefused(Exception):
 
 @dataclass
 class Usage:
+    """Which model writes, and what it used."""
+
+    model: str = ANSWER_MODEL
     input_tokens: int = 0
     output_tokens: int = 0  # includes any thinking, which is charged as output
 
     @property
     def cost(self) -> Decimal:
-        return (self.input_tokens * INPUT_PRICE + self.output_tokens * OUTPUT_PRICE) / 1_000_000
+        input_price, output_price = ANSWER_PRICES[self.model]
+        return (self.input_tokens * input_price + self.output_tokens * output_price) / 1_000_000
 
 
 @cache
@@ -87,11 +91,11 @@ def embed(texts: list[str]) -> list[list[float]]:
 
 
 def write(system: str, prompt: str, usage: Usage) -> Iterator[str]:
-    """The model's reply, piece by piece. Fills in the usage as it goes."""
+    """The reply of the model named in the usage, piece by piece. Fills in the usage as it goes."""
     finished = None
     try:
         for part in client().models.generate_content_stream(
-            model=ANSWER_MODEL, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
+            model=usage.model, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
         ):
             if counts := part.usage_metadata:  # each part carries the totals so far
                 usage.input_tokens = counts.prompt_token_count or usage.input_tokens
