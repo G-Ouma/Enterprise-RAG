@@ -87,8 +87,19 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 |---|---|---|---|---|---|---|
 | Search by meaning only | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
 | New instructions for broad questions and dates | 0.988 | 0.929 | 0 of 40 | 8 of 10 | 3.2 s | $0.00036 |
+| The same, on 100 questions | 0.969 | 0.922 | 2 of 80 | 17 of 20 | 1.2 s | $0.00035 |
 
-Both are single runs from 27 December 2026, so small differences in speed mean little. The two questions that should have been refused ask what suppliers charge or allow, and the answers wrongly use the company's own price list.
+The first two rows are from 27 December 2026, on the first 50 questions. The last row is from 28 December, on all 100, with the answers spaced out so that waiting for Gemini's free limit isn't part of the time. Each row is a single run. Of the 3 questions counted as wrongly answered, 2 ask what a supplier charges or allows, and the answers wrongly use the company's own price list. The third got a correct "the sources do not state this".
+
+**Keyword search was tried and stays off.** Milestone 5 keeps a part only if Recall@5 or MRR rises by at least 0.05 and the other doesn't fall. On the 80 questions that have an answer:
+
+| Search | Recall@5 | MRR |
+|---|---|---|
+| By meaning (used) | 0.969 | 0.922 |
+| By keywords | 0.606 | 0.530 |
+| Both joined | 0.981 | 0.742 |
+
+Search by meaning already finds the exact codes and names. Joining keywords pushed right passages lower down for questions in everyday words. `POST /v1/search` can still use either with `mode`.
 
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
@@ -140,7 +151,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 
 - A citation shows where a statement should come from, but nothing checks yet that the passage really supports it. That comes in milestone 6, so read the passage before relying on an answer.
 - Each question stands on its own. Follow-up questions come in milestone 6.
-- Search goes by meaning only, so exact codes and names can be missed until milestone 5 adds keyword search.
+- Search goes by meaning only. In the test set it found every exact code and name, but in a much larger collection some could be missed.
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.
