@@ -1,0 +1,41 @@
+Use only these firms, and quote the contract number on the order. The call-out fee covers the first hour.
+
+# Otieno Refrigeration
+Contact: Joseph Otieno. Contract number: CT-311. Work: cold store and air conditioner repairs.
+Call-out fee: KES 6,500. Comes within four hours.
+
+# Wambui Electrical Works
+Contact: Grace Wambui. Contract number: CT-314. Work: wiring, lights and sockets.
+Call-out fee: KES 4,000. Comes within the same day.
+
+# Kiptoo Plumbing
+Contact: Daniel Kiptoo. Contract number: CT-320. Work: pipes, drains and toilets.
+Call-out fee: KES 3,200. Comes within the same day.
+
+# Hassan Locksmiths
+Contact: Amina Hassan. Contract number: CT-327. Work: locks, safes and shutters.
+Call-out fee: KES 5,500. Comes within two hours.
+
+# Mutiso Pest Control
+Contact: Peter Mutiso. Contract number: CT-333. Work: insects, rats and birds.
+Call-out fee: KES 7,000. Comes within two days.
+
+# Achieng Roofing
+Contact: Mary Achieng. Contract number: CT-338. Work: roofs and gutters.
+Call-out fee: KES 9,000. Comes within three days.
+
+# Njoroge Glass
+Contact: Samuel Njoroge. Contract number: CT-341. Work: windows and glass doors.
+Call-out fee: KES 3,800. Comes within one day.
+
+# Cherono Signs
+Contact: Ruth Cherono. Contract number: CT-346. Work: shop signs and vehicle lettering.
+Call-out fee: KES 2,500. Comes within one week.
+
+# Barasa Fire Safety
+Contact: Kevin Barasa. Contract number: CT-352. Work: extinguishers, hoses and alarms.
+Call-out fee: KES 4,800. Comes within one day.
+
+# Mwende Landscaping
+Contact: Esther Mwende. Contract number: CT-359. Work: grass, trees and fences.
+Call-out fee: KES 2,800. Comes within one week.

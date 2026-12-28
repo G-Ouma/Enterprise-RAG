@@ -1,0 +1,65 @@
+Only customers who may pay later have an account here. The credit controller changes a limit after checking a year of payments.
+
+# AC-10418 Baobab Hotel
+Town: Mombasa. Credit limit: KES 250,000. Pays within 21 days.
+Deliver before 9:00. The kitchen entrance is at the back.
+
+# AC-10423 Bahari Beach Lodge
+Town: Mombasa. Credit limit: KES 180,000. Pays within 14 days.
+Deliver from 13:00 to 15:00. Call the guard before turning in.
+
+# AC-10437 Umoja Girls High School
+Town: Machakos. Credit limit: KES 420,000. Pays within 30 days.
+Deliver on school days before 15:00. Leave the goods with the matron.
+
+# AC-10452 Mlima Academy
+Town: Nyeri. Credit limit: KES 310,000. Pays within 30 days.
+Deliver on school days before 14:00. The road is steep, so only the van can go.
+
+# AC-10460 Hope Children's Home
+Town: Thika. Credit limit: KES 60,000. Pays within 45 days.
+Deliver at any time. Every order gets one free bag of maize flour a month.
+
+# AC-10476 Neema Bakery
+Town: Thika. Credit limit: KES 150,000. Pays within 7 days.
+Deliver before 5:00. Wheat flour only, always from the newest batch.
+
+# AC-10481 Neema Butchery
+Town: Thika. Credit limit: KES 40,000. Pays within 7 days.
+Deliver after 10:00. Pays in cash when an order is late.
+
+# AC-10495 Jua Kali Canteen
+Town: Nakuru. Credit limit: KES 55,000. Pays within 7 days.
+Deliver from 10:00 to 11:00. Orders by phone on Mondays.
+
+# AC-10502 Lakeview Clinic
+Town: Nakuru. Credit limit: KES 95,000. Pays within 30 days.
+Deliver before noon. Sends its own order number, which must be on the invoice.
+
+# AC-10519 Rafiki Supermarket
+Town: Eldoret. Credit limit: KES 600,000. Pays within 21 days.
+Deliver from 6:00 to 8:00. Fines us KES 5,000 for each late delivery.
+
+# AC-10524 Rafiki Express
+Town: Eldoret. Credit limit: KES 120,000. Pays within 14 days.
+Deliver from 6:00 to 8:00. The smaller shop of the same owner, with its own account.
+
+# AC-10533 Tausi Caterers
+Town: Meru. Credit limit: KES 75,000. Pays within 14 days.
+Deliver after 16:00. Rents extra racks from us in December.
+
+# AC-10547 Kilimo Farm Shop
+Town: Meru. Credit limit: KES 85,000. Pays within 21 days.
+Deliver at any time. Returns empty pallets every quarter.
+
+# AC-10551 Green Valley Hospital
+Town: Kakamega. Credit limit: KES 380,000. Pays within 45 days.
+Deliver before 11:00. Every delivery needs two signatures.
+
+# AC-10568 Amani Guest House
+Town: Kakamega. Credit limit: KES 35,000. Pays within 7 days.
+Deliver after 12:00. The account is on hold until the May invoice is paid.
+
+# AC-10570 Amani Primary School
+Town: Machakos. Credit limit: KES 210,000. Pays within 30 days.
+Deliver on school days before 12:00. Closed in April, August and December.

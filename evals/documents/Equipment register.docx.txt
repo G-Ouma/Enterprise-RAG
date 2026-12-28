@@ -1,0 +1,111 @@
+Each item carries a white tag with its number. Tell the warehouse office before moving anything to another place.
+
+# TF-0112 Forklift, electric
+Serial number: LK48-20917. Kept at: Thika warehouse, aisle 3.
+Bought from Baraka Lifts. Next service: 12 February 2026.
+Charges in bay 1. Lifts up to 1,600 kg.
+
+# TF-0113 Forklift, electric
+Serial number: LK48-20933. Kept at: Thika warehouse, aisle 9.
+Bought from Baraka Lifts. Next service: 19 February 2026.
+Charges in bay 2. Lifts up to 1,600 kg.
+
+# TF-0131 Forklift, gas
+Serial number: GX25-11804. Kept at: Thika warehouse, loading yard.
+Bought from Baraka Lifts. Next service: 5 March 2026.
+Used outdoors only. Lifts up to 2,500 kg.
+
+# TF-0204 Pallet truck, electric
+Serial number: PM16-55021. Kept at: Mombasa branch.
+Bought from Pwani Handling. Next service: 23 April 2026.
+Lifts up to 1,400 kg.
+
+# TF-0205 Pallet truck, electric
+Serial number: PM16-55048. Kept at: Nakuru branch.
+Bought from Pwani Handling. Next service: 30 April 2026.
+Lifts up to 1,400 kg.
+
+# TF-0240 Pallet truck, hand
+Serial number: none. Kept at: Meru branch.
+Bought from Pwani Handling. Next service: not needed.
+Lifts up to 2,000 kg.
+
+# TF-0317 Cold store compressor
+Serial number: CB-7741-K. Kept at: Thika warehouse, cold store.
+Bought from Polar Air Systems. Next service: 8 January 2026.
+Keeps the store at 4 degrees. The spare fuse is taped inside the door.
+
+# TF-0318 Cold store compressor, standby
+Serial number: CB-7752-K. Kept at: Thika warehouse, cold store.
+Bought from Polar Air Systems. Next service: 8 January 2026.
+Starts by itself when TF-0317 stops.
+
+# TF-0342 Air conditioner
+Serial number: AC-90-3316. Kept at: Thika head office, server room.
+Bought from Polar Air Systems. Next service: 17 March 2026.
+Set to 19 degrees.
+
+# TF-0409 Label printer
+Serial number: ZT-608814. Kept at: Thika warehouse, packing table 2.
+Bought from Mawingu Office Supplies. Next service: not needed.
+Takes labels of 100 x 150 mm.
+
+# TF-0410 Label printer
+Serial number: ZT-608829. Kept at: Thika warehouse, packing table 5.
+Bought from Mawingu Office Supplies. Next service: not needed.
+Takes labels of 60 x 40 mm.
+
+# TF-0433 Till
+Serial number: NC-7-14402. Kept at: Eldoret branch.
+Bought from Mawingu Office Supplies. Next service: 11 June 2026.
+Prints receipts on 80 mm rolls.
+
+# TF-0434 Till
+Serial number: NC-7-14419. Kept at: Nyeri branch.
+Bought from Mawingu Office Supplies. Next service: 18 June 2026.
+Prints receipts on 58 mm rolls.
+
+# TF-0507 Generator, diesel
+Serial number: PK-60-8823. Kept at: Thika warehouse, generator room.
+Bought from Simba Power. Next service: 2 April 2026.
+Runs for 11 hours on a full tank.
+
+# TF-0508 Generator, diesel
+Serial number: PK-20-8190. Kept at: Machakos branch.
+Bought from Simba Power. Next service: 9 April 2026.
+Runs for 7 hours on a full tank.
+
+# TF-0561 Weighbridge
+Serial number: WB-40-0275. Kept at: Thika warehouse, gate 1.
+Bought from Usahihi Scales. Next service: 27 May 2026.
+Weighs up to 40 tonnes.
+
+# TF-0562 Platform scale
+Serial number: PS-3-6117. Kept at: Thika warehouse, goods in.
+Bought from Usahihi Scales. Next service: 27 May 2026.
+Weighs up to 3 tonnes.
+
+# TF-0563 Counter scale
+Serial number: CS-30-9482. Kept at: Kakamega branch.
+Bought from Usahihi Scales. Next service: 3 June 2026.
+Weighs up to 30 kg.
+
+# TF-0620 Delivery truck, 7 tonnes
+Serial number: JT-7-44861. Kept at: Thika warehouse.
+Bought from Tembo Motors. Next service: 15 January 2026.
+Registration KDK 482T. Takes diesel.
+
+# TF-0621 Delivery truck, 7 tonnes
+Serial number: JT-7-44907. Kept at: Thika warehouse.
+Bought from Tembo Motors. Next service: 22 January 2026.
+Registration KDL 917M. Takes diesel.
+
+# TF-0633 Delivery van
+Serial number: HV-2-30158. Kept at: Mombasa branch.
+Bought from Tembo Motors. Next service: 29 January 2026.
+Registration KDM 306B. Takes petrol.
+
+# TF-0702 Stretch wrapper
+Serial number: SW-15-2284. Kept at: Thika warehouse, dispatch.
+Bought from Pwani Handling. Next service: 14 May 2026.
+Wraps a pallet in 90 seconds.

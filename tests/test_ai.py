@@ -12,14 +12,16 @@ from app.config import EMBEDDING_SIZE
 @pytest.fixture
 def server(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
-        requests, status, size, pieces = [], 200, EMBEDDING_SIZE, []
+        requests, status, size, pieces, limit = [], 200, EMBEDDING_SIZE, [], "PerMinute"
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             Handler.requests.append((self.path, body))
             if "streamGenerateContent" in self.path:
                 return self.stream()
-            reply = {"error": {"code": Handler.status, "message": "no", "status": "NO"}}
+            reply = {"error": {"code": Handler.status, "message": "no", "status": "NO", "details": [
+                {"violations": [{"quotaId": f"EmbedContentRequests{Handler.limit}PerProjectPerModel-FreeTier"}]}
+            ]}}
             if Handler.status == 200:
                 reply = {"embeddings": [{"values": [0.1] * Handler.size} for _ in body["requests"]]}
             data = json.dumps(reply).encode()
@@ -69,7 +71,11 @@ def test_errors_say_whether_trying_again_can_help(server, monkeypatch):
     with pytest.raises(ai.AIRefused):
         ai.embed_documents(["one"], "a")
     server.status = 429
-    with pytest.raises(ai.AIUnavailable):
+    with pytest.raises(ai.AIUnavailable) as busy:
+        ai.embed_documents(["one"], "a")
+    assert not isinstance(busy.value, ai.DailyLimitReached)
+    server.limit = "PerDay"
+    with pytest.raises(ai.DailyLimitReached):
         ai.embed_documents(["one"], "a")
     monkeypatch.setenv("GEMINI_BASE_URL", "http://localhost:1")
     ai.client.cache_clear()

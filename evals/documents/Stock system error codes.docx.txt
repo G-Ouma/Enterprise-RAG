@@ -1,0 +1,81 @@
+The code is shown in red at the top of the screen. Follow the advice under it. If it comes back three times in a day, tell the IT help desk.
+
+# E-1004
+The scanner has lost its connection to the stock system.
+Walk back towards the office and wait one minute. The items scanned so far are kept.
+
+# E-1007
+The scanner battery is below 10 percent.
+Swap the battery at the charging shelf. Work is saved for five minutes without a battery.
+
+# E-1012
+The barcode can't be read.
+Clean the scanner window, then type the number under the barcode by hand.
+
+# E-1021
+Two scanners are signed in with the same badge.
+Sign out on the one you are not using.
+
+# E-2003
+The item isn't on this purchase order.
+Put the goods in the blue area and tell the buyer. Do not book them in under another code.
+
+# E-2008
+More was received than was ordered.
+Book in the ordered quantity and set the rest aside for the driver to take back.
+
+# E-2015
+The batch number is missing.
+Take it from the supplier's label. Without one the goods can't be sold.
+
+# E-2016
+The best-before date is too close.
+Goods with less than three months left need the quality manager's approval.
+
+# E-2040
+The shelf is full in the system.
+Choose another shelf and ask the shift leader to count this one before the end of the day.
+
+# E-2047
+The shelf is locked for counting.
+Wait until the count is closed, normally within 20 minutes.
+
+# E-3001
+There isn't enough stock for this order.
+Offer the customer a part delivery or a later date.
+
+# E-3009
+The customer's credit limit has been reached.
+Hold the order and call the credit controller. Do not split it into smaller orders.
+
+# E-3014
+The price is older than the current list.
+Open the order again, and the system loads the new price.
+
+# E-3022
+The delivery address has no zone.
+Pick the nearest branch as the zone and leave a note for the transport planner.
+
+# E-3030
+The order was changed by someone else.
+Reload the page and check the quantities before saving.
+
+# E-4002
+The label printer is out of labels.
+Load a new roll with the print side up, then press the green button twice.
+
+# E-4005
+The label printer is too hot.
+Leave the lid open for ten minutes.
+
+# E-4011
+The receipt printer doesn't answer.
+Unplug it, count to ten and plug it in again.
+
+# E-5001
+The nightly copy of the stock system failed.
+Only the IT team can fix this. Call them before 6:00, so that it can run before the branches open.
+
+# E-5006
+The clock on this device is wrong.
+Connect it to the staff network, and it corrects itself.
