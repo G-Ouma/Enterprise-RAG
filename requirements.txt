@@ -8,6 +8,7 @@ python-dotenv>=1.0
 PyJWT>=2.10
 python-multipart>=0.0.18
 pgvector>=0.3.6
+numpy>=1.26
 boto3>=1.35
 google-genai>=1.30
 pypdfium2>=4.30

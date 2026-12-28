@@ -29,7 +29,7 @@ from app.config import ANSWER_PASSAGES
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.models import Document, EvalRun, Membership, Organisation, User
-from app.search import Passage, find
+from app.search import Passage, find, question_vector
 from app.worker import add_chunks, embed
 from evals.dataset import VERSION, Question, holds, load_documents, load_questions
 
@@ -115,6 +115,7 @@ def search(member: Member, question: Question) -> Outcome:
 def answer(member: Member, outcome: Outcome) -> None:
     def ask() -> None:
         # Searches again, so that the time is what a person would wait.
+        question_vector.cache_clear()
         started = perf_counter()
         passages, retrieval_ms = find(member, outcome.question.question, ANSWER_PASSAGES)
         attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms)

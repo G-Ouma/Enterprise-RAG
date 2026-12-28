@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, exists, func, insert, or_, select, text, update
+from sqlalchemy import Row, delete, exists, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as insert_new
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -102,7 +102,7 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
     # Each batch is also a sign of life.
     vectors = embed(
         chunks, document.filename, lambda: enter_stage(claim, "embedding"), should_stop,
-        load_embeddings(claim), lambda new: save_embeddings(claim, new),
+        load_embeddings(claim, document.filename, chunks), lambda new: save_embeddings(claim, new),
     )
 
     enter_stage(claim, "storing")
@@ -155,15 +155,34 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(f"{EMBEDDING_MODEL}\n{text}".encode()).hexdigest()
 
 
-def load_embeddings(claim: Claim) -> dict[str, list[float]]:
+def load_embeddings(claim: Claim, filename: str, chunks: list[ChunkText]) -> dict[str, list[float]]:
+    """What Gemini doesn't need to be asked again: passages from an earlier attempt, and passages that haven't changed
+    since this document, or another one with its name, was processed.
+
+    The name matters because Gemini is given it with each text. If ai.embed_documents ever words that differently, add to
+    the condition below, or old and new embeddings would be mixed.
+    """
     with open_session(claim.org_id) as db:
         rows = db.execute(
             select(SavedEmbedding.fingerprint, SavedEmbedding.embedding)
             .where(SavedEmbedding.document_id == claim.document_id)
         ).all()
-    if rows:
-        log.info("carrying on", extra={"fields": {**fields(claim), "chunks_saved": len(rows)}})
-    return {key: vector for key, vector in rows}
+        unchanged = db.execute(
+            select(Chunk.section_path, Chunk.content, Chunk.embedding)
+            .join(Document, Document.id == Chunk.document_id)
+            .where(
+                Document.org_id == claim.org_id, Document.filename == filename,
+                Chunk.embedding_model == EMBEDDING_MODEL, Chunk.content.in_({chunk.content for chunk in chunks}),
+            )
+        ).all()
+    if rows or unchanged:
+        log.info("reusing embeddings", extra={"fields": {
+            **fields(claim), "from_last_attempt": len(rows), "unchanged": len(unchanged),
+        }})
+    return {
+        **{fingerprint(with_section(row)): row.embedding for row in unchanged},
+        **{key: vector for key, vector in rows},
+    }
 
 
 def save_embeddings(claim: Claim, new: dict[str, list[float]]) -> None:
@@ -188,7 +207,7 @@ def add_chunks(
     ])
 
 
-def with_section(chunk: ChunkText) -> str:
+def with_section(chunk: ChunkText | Row) -> str:
     return f"{chunk.section_path}\n{chunk.content}" if chunk.section_path else chunk.content
 
 

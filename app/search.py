@@ -1,9 +1,11 @@
 """Find the passages closest in meaning to a question."""
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Annotated
 from uuid import UUID, uuid4
 
+import numpy as np
 from fastapi import APIRouter
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select, text
@@ -56,10 +58,16 @@ def nearest_passages(db: Session, org_id: UUID, vector: list[float], limit: int)
     return [Passage(*row) for row in rows]
 
 
+@lru_cache(maxsize=1000)
+def question_vector(question: str) -> np.ndarray:
+    """Asking the same thing again needs no call to Gemini. As an array, 1,000 of them take about 6 MB."""
+    return np.array(ai.embed_question(question), dtype=np.float32)
+
+
 def find(member: Member, question: str, limit: int) -> tuple[list[Passage], int]:
     """The passages, best first, and how many milliseconds it took to find them."""
     started = time.perf_counter()
-    vector = ai.embed_question(question)
+    vector = question_vector(question)
     with organisation_session(member.org_id) as db:
         passages = nearest_passages(db, member.org_id, vector, limit)
     return passages, milliseconds_since(started)

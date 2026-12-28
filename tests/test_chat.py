@@ -82,6 +82,14 @@ def test_vectors_from_another_model_are_left_out(api, acme, lease, gemini):
         assert nearest_passages(db, acme.org_id, gemini.vector("rent"), 5) == []
 
 
+def test_the_same_question_again_needs_no_new_vector(api, acme, zenith, lease, gemini):
+    before = len(gemini.texts)
+    first, second = (acme.ask(api, "When is the rent due?").json() for _ in range(2))
+    assert first["citations"] == second["citations"] and gemini.texts[before:] == ["When is the rent due?"]
+    assert len(gemini.prompts) == 2  # the answer is written again, because the documents may have changed
+    assert zenith.ask(api, "When is the rent due?").json()["citations"] == []
+
+
 # --- Answers ---
 
 def test_an_answer_cites_the_right_page(api, acme, lease, gemini):

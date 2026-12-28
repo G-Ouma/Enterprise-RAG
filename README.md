@@ -42,7 +42,7 @@ Organisations, users, memberships and refresh tokens have no such policy, becaus
 
 Gemini's vectors are kept as each batch of 32 finishes, apart from the chunks that a search reads. A later attempt asks only for the ones still missing, and the kept copies are deleted once the document is ready.
 
-If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. After that, **Try again** on the Documents page carries on from the last finished batch. If a worker stops part-way, another one picks the job up after 10 minutes. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
+If Gemini or the storage is down, the job is tried up to three times, with a longer wait each time. After that, **Try again** on the Documents page carries on from the last finished batch. If a worker stops part-way, another one picks the job up after 10 minutes. Passages that haven't changed since the last time are never sent to Gemini again, also when a new version is uploaded under the same name. A file that can't be read fails with a reason, for example: "This looks like a scanned file. Upload a version with selectable text."
 
 Uploading the same file twice returns the document that's already there, even under a new name.
 

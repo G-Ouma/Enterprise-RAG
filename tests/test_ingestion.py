@@ -193,10 +193,11 @@ def test_processing_again_replaces_the_chunks(api, acme, work):
     assert len(after) == len(before) and not after & before
 
 
-def test_a_document_that_worked_stays_ready_when_processing_again_fails(api, acme, work, gemini):
+def test_a_document_that_worked_stays_ready_when_processing_again_fails(api, acme, work, gemini, monkeypatch):
     document_id = acme.upload(api, "a.pdf", SIMPLE).json()["document_id"]
     work()
     gemini.error = ai.AIRefused("400")
+    monkeypatch.setattr(worker, "EMBEDDING_MODEL", "a-newer-model")  # so that the old embeddings can't be reused
     api.post(f"/v1/documents/{document_id}/reprocess", headers=acme.headers)
     work()
     status = acme.status(api, document_id)
@@ -325,6 +326,25 @@ def test_embeddings_saved_for_another_model_are_not_used(api, acme, work, gemini
     make_due()
     work()
     assert (acme.status(api, document_id)["status"], len(gemini.texts), saved(acme)) == ("ready", 5, 0)
+
+
+def test_unchanged_passages_are_not_sent_again(api, acme, zenith, work, gemini):
+    first = acme.upload(api, "notices.pdf", pages(3)).json()["document_id"]
+    work()
+    api.post(f"/v1/documents/{first}/reprocess", headers=acme.headers)
+    work()
+    assert len(gemini.texts) == 3
+    newer = acme.upload(api, "notices.pdf", pages(4)).json()["document_id"]
+    work()
+    assert gemini.texts[3:] == ["Notice number 3."]
+    for chunk in chunks_of(acme, newer):  # each passage has its own vector, not a neighbour's
+        assert list(chunk.embedding) == pytest.approx(gemini.vector(chunk.content), abs=1e-4)
+
+    # Gemini is given the name too, and another organisation's work is never used.
+    acme.upload(api, "other name.pdf", pages(5))
+    zenith.upload(api, "notices.pdf", pages(3))
+    work()
+    assert len(gemini.texts) == 4 + 5 + 3
 
 
 def test_deleting_a_half_finished_document_deletes_its_saved_embeddings(api, acme, work, limited):
