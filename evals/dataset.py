@@ -17,7 +17,7 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate
 
 from app.extract import DOCX, PDF
 
-VERSION = "tumaini-foods-1"
+VERSION = "tumaini-foods-2"
 HERE = Path(__file__).parent
 
 

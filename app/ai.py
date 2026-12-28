@@ -10,7 +10,7 @@ from functools import cache
 from google import genai
 from google.genai import errors, types
 
-from app.config import ANSWER_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, INPUT_PRICE, OUTPUT_PRICE, required
+from app.config import ANSWER_MODEL, ANSWER_PRICES, EMBEDDING_MODEL, EMBEDDING_SIZE, required
 
 BATCH = 32
 RETRY_CODES = [408, 429, 500, 502, 503, 504]
@@ -20,18 +20,26 @@ class AIUnavailable(Exception):
     """Gemini is busy, over its limit or unreachable. The same request may work later."""
 
 
+class DailyLimitReached(AIUnavailable):
+    """Trying again only helps after midnight in California, when Google counts from zero again."""
+
+
 class AIRefused(Exception):
     """The key, the settings or the request itself is wrong. Trying again won't help."""
 
 
 @dataclass
 class Usage:
+    """Which model writes, and what it used."""
+
+    model: str = ANSWER_MODEL
     input_tokens: int = 0
     output_tokens: int = 0  # includes any thinking, which is charged as output
 
     @property
     def cost(self) -> Decimal:
-        return (self.input_tokens * INPUT_PRICE + self.output_tokens * OUTPUT_PRICE) / 1_000_000
+        input_price, output_price = ANSWER_PRICES[self.model]
+        return (self.input_tokens * input_price + self.output_tokens * output_price) / 1_000_000
 
 
 @cache
@@ -49,6 +57,8 @@ def client() -> genai.Client:
 def translated(error: Exception) -> Exception:
     """Google's errors as one of ours. Its library lets its HTTP client's own connection errors through."""
     if isinstance(error, errors.APIError):
+        if error.code == 429 and "PerDay" in str(error.details):  # part of the name Google gives such a limit
+            return DailyLimitReached(f"{error.code} {error.status}, daily limit")
         return (AIUnavailable if error.code in RETRY_CODES else AIRefused)(f"{error.code} {error.status}")
     if type(error).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
         return AIUnavailable(type(error).__name__)
@@ -81,11 +91,11 @@ def embed(texts: list[str]) -> list[list[float]]:
 
 
 def write(system: str, prompt: str, usage: Usage) -> Iterator[str]:
-    """The model's reply, piece by piece. Fills in the usage as it goes."""
+    """The reply of the model named in the usage, piece by piece. Fills in the usage as it goes."""
     finished = None
     try:
         for part in client().models.generate_content_stream(
-            model=ANSWER_MODEL, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
+            model=usage.model, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
         ):
             if counts := part.usage_metadata:  # each part carries the totals so far
                 usage.input_tokens = counts.prompt_token_count or usage.input_tokens

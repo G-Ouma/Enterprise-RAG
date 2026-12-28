@@ -6,8 +6,8 @@ from sqlalchemy import func, insert, select, text
 
 from app import ai, chat
 from app.db import organisation_session
-from app.models import Chunk, Citation, Conversation, Message, QueryRun, QueryRunChunk
-from app.search import nearest_passages
+from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun, QueryRunChunk
+from app.search import Passage, join_rankings, nearest_passages
 from tests import files
 
 LEASE = files.pdf(files.text("The rent is due on the fifth."), files.PageBreak(), files.text("Pets need permission."))
@@ -49,6 +49,51 @@ def test_search_puts_the_closest_passage_first(api, acme, lease, work):
     assert (str(run.id), run.message_id, run.config["top_k"]) == (reply["query_run_id"], None, 5)
     logged = rows(acme, QueryRunChunk, QueryRunChunk.dense_rank)
     assert [str(row.chunk_id) for row in logged] == [result["chunk_id"] for result in reply["results"]]
+
+
+def search(api, account, query, mode):
+    reply = api.post("/v1/search", json={"query": query, "mode": mode}, headers=account.headers)
+    assert reply.status_code == 200
+    return reply.json()["results"]
+
+
+def test_keyword_search_finds_shared_words_and_needs_no_gemini(api, acme, zenith, work, gemini, monkeypatch):
+    acme.upload(api, "Leave.docx", LEAVE)
+    zenith.upload(api, "Leave.docx", LEAVE)
+    work()
+    monkeypatch.setattr(ai, "embed_question", None)
+    [best, *_] = search(api, acme, "Is it fourteen weeks?", "keyword")
+    assert best["section_path"] == "Leave policy > Maternity" and best["scores"]["keyword_rank"] == 1
+    assert best["scores"]["dense_rank"] is best["scores"]["rrf"] is None
+    ours = {str(document.id) for document in rows(acme, Document)}
+    assert {result["document_id"] for result in search(api, acme, "maternity leave", "keyword")} <= ours
+    for nothing in ("zebra", "what is the", "' | & ! :* \\"):  # no match, only common words, and query symbols
+        assert search(api, acme, nothing, "keyword") == []
+
+
+def test_hybrid_search_joins_both_and_logs_the_places(api, acme, work):
+    acme.upload(api, "Leave.docx", LEAVE)
+    work()
+    results = search(api, acme, "maternity leave", "hybrid")
+    assert len({result["chunk_id"] for result in results}) == len(results) > 1
+    both = [r["scores"] for r in results if r["scores"]["dense_rank"] and r["scores"]["keyword_rank"]]
+    assert both and all(s["rrf"] == 1 / (60 + s["dense_rank"]) + 1 / (60 + s["keyword_rank"]) for s in both)
+    [run] = rows(acme, QueryRun)
+    assert run.config["mode"] == "hybrid"
+    logged = {str(row.chunk_id): (row.dense_rank, row.keyword_rank) for row in rows(acme, QueryRunChunk)}
+    assert logged == {r["chunk_id"]: (r["scores"]["dense_rank"], r["scores"]["keyword_rank"]) for r in results}
+
+
+def test_the_best_of_each_search_beats_passages_that_are_so_so_in_both():
+    def passages(names, kind):
+        return [
+            Passage(name, None, "a.pdf", 1, 1, None, name, **{kind: rank}) for rank, name in enumerate(names, start=1)
+        ]
+
+    dense = passages(["meaning", "second", "x", "y", "z"], "dense_rank")
+    keyword = passages(["code", "other", "z", "y", "x"], "keyword_rank")
+    joined = [passage.chunk_id for passage in join_rankings(dense, keyword)]
+    assert set(joined[:4]) == {"meaning", "second", "code", "other"} and set(joined[4:]) == {"x", "y", "z"}
 
 
 def test_a_small_organisation_gets_all_its_results_from_a_crowded_index(acme, zenith):

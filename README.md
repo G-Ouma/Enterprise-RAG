@@ -12,7 +12,7 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 |---|---|---|
 | ✅ | 1. Foundation and tenancy | Organisation A gets nothing back when it asks for organisation B's records |
 | ✅ | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
-| | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
+| ✅ | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
 | ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
@@ -83,19 +83,34 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 ## How well it works
 
-`python -m evals.run` scores the system on a fixed test set: 30 made-up company documents and 50 questions. Many of the documents look alike on purpose, such as 12 supplier agreements and 3 price lists. 30 questions need one passage, 10 need two, and 10 can't be answered from the documents.
+`python -m evals.run` scores the system on a fixed test set: 35 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
 
 | Version | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
 | Search by meaning only | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
 | New instructions for broad questions and dates | 0.988 | 0.929 | 0 of 40 | 8 of 10 | 3.2 s | $0.00036 |
+| The same, on 100 questions | 0.969 | 0.922 | 2 of 80 | 17 of 20 | 1.2 s | $0.00035 |
 
-Both are single runs from 27 December 2026, so small differences in speed mean little. The two questions that should have been refused ask what suppliers charge or allow, and the answers wrongly use the company's own price list.
+The first two rows are from 27 December 2026, on the first 50 questions. The last row is from 28 December, on all 100, with the answers spaced out so that waiting for Gemini's free limit isn't part of the time. Each row is a single run. Of the 3 questions counted as wrongly answered, 2 ask what a supplier charges or allows, and the answers wrongly use the company's own price list. The third got a correct "the sources do not state this".
+
+**Keyword search was tried and stays off.** Milestone 5 keeps a part only if Recall@5 or MRR rises by at least 0.05 and the other doesn't fall. On the 80 questions that have an answer:
+
+| Search | Recall@5 | MRR |
+|---|---|---|
+| By meaning (used) | 0.969 | 0.922 |
+| By keywords | 0.606 | 0.530 |
+| Both joined | 0.981 | 0.742 |
+
+Search by meaning already finds the exact codes and names. Joining keywords pushed right passages lower down for questions in everyday words. `POST /v1/search` can still use either with `mode`.
 
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
 
-`--search-only` scores just the search, for about 50 small requests. `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+`--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--compare` also has the other models in `app/config.py` answer from the same passages, and shows their refusals, speed and cost side by side. Gemini 3.8 Flash gives only 20 free answers a day, so it gets 20 of the harder questions.
+
+`--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+
+The first run asks Gemini for about 320 vectors, and its free tier allows 1,000 a day. Later runs reuse them from `evals/downloads`, and only ask for texts that changed. Answers always send their question again, so that the times are real.
 
 Each run is saved in the `eval_runs` table with the commit and settings behind it. To run it on GitHub, add a repository secret named `GEMINI_API_KEY` and start **Evaluate** on the Actions tab. With that secret, pull requests that change the search get its scores too.
 
@@ -140,7 +155,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 
 - A citation shows where a statement should come from, but nothing checks yet that the passage really supports it. That comes in milestone 6, so read the passage before relying on an answer.
 - Each question stands on its own. Follow-up questions come in milestone 6.
-- Search goes by meaning only, so exact codes and names can be missed until milestone 5 adds keyword search.
+- Search goes by meaning only. In the test set it found every exact code and name, but in a much larger collection some could be missed.
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.
