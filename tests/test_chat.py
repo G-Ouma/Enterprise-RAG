@@ -193,6 +193,18 @@ def test_markers_written_together_are_separated():
 
 # --- What is kept ---
 
+def test_the_log_says_which_model_answered(api, acme, lease, gemini, monkeypatch):
+    def only_the_backup(system, prompt, usage, patient=True):
+        if usage.model == "gemini-3.5-flash-lite":
+            raise ai.DailyLimitReached("429 RESOURCE_EXHAUSTED, daily limit")
+        yield from gemini.write(system, prompt, usage)
+
+    monkeypatch.setattr(ai, "write", only_the_backup)
+    assert acme.ask(api, "When is the rent due?").json()["status"] == "answered"
+    [run] = rows(acme, QueryRun)
+    assert (run.config["answer_model"], float(run.cost_usd)) == ("gemini-3.1-flash-lite", 0.0004)
+
+
 def test_everything_about_an_answer_is_logged(api, acme, lease, gemini):
     reply = acme.ask(api, "When is the rent due?").json()
     [run] = rows(acme, QueryRun)
@@ -228,7 +240,7 @@ def test_a_document_read_again_keeps_its_citation(api, acme, lease, gemini, work
 
 
 def test_a_document_deleted_while_the_answer_is_written(api, acme, lease, gemini, monkeypatch):
-    def write(system, prompt, usage):
+    def write(system, prompt, usage, patient=True):
         api.delete(f"/v1/documents/{lease}", headers=acme.headers)
         yield "On the fifth [1]."
 
