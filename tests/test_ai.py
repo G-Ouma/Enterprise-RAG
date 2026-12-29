@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from app import ai
+from app import ai, health
 from app.config import EMBEDDING_SIZE
 
 
@@ -15,6 +15,15 @@ def server(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         problems = {}  # by model
         requests, status, size, pieces, limit = [], 200, EMBEDDING_SIZE, [], "PerMinute"
+
+        def do_GET(self):
+            Handler.requests.append((self.path, None))
+            data = json.dumps({"name": "models/any"} if Handler.status == 200 else {"error": {"code": Handler.status}}).encode()
+            self.send_response(Handler.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -99,6 +108,27 @@ def test_errors_say_whether_trying_again_can_help(server, monkeypatch):
     ai.client.cache_clear()
     with pytest.raises(ai.AIUnavailable):
         ai.embed_documents(["one"], "a")
+
+
+def test_calls_are_counted_for_the_status_page(server):
+    server.pieces = [("Yes.", "STOP")]
+    list(ai.write("Be kind", "Well?", ai.Usage()))
+    ai.embed_question("Well?")
+    server.status = 429
+    with pytest.raises(ai.AIUnavailable):
+        ai.embed_question("Well?")
+    counts = {part: (tally.ok, tally.failed, tally.last_problem) for (part, _), tally in health.tallies.items()}
+    assert counts == {"gemini_answers": (1, 0, None), "gemini_search": (1, 1, "Busy or out of reach (429 NO)")}
+
+
+def test_the_access_check_asks_no_question(server):
+    ai.check_access()
+    [(path, _)] = server.requests
+    assert path.endswith(ai.ANSWER_MODEL)
+    server.status = 403
+    with pytest.raises(ai.AIRefused):
+        ai.check_access()
+    assert health.tallies == {}
 
 
 def test_a_wrong_size_is_refused(server):

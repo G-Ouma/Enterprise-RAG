@@ -16,6 +16,7 @@ from tests.conftest import PASSWORD, owner
 LEAST_ROLE = {
     "GET /healthz": None,
     "GET /readyz": None,
+    "GET /statusz": None,
     "POST /v1/auth/register": None,
     "POST /v1/auth/login": None,
     "POST /v1/auth/refresh": None,
@@ -39,6 +40,7 @@ LEAST_ROLE = {
     "DELETE /v1/conversations/{conversation_id}": "viewer",
     "POST /v1/feedback": "viewer",
     "GET /v1/usage": "admin",
+    "GET /v1/status": "admin",
 }
 ROLES = ["viewer", "editor", "admin"]
 
