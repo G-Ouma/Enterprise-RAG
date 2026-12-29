@@ -33,7 +33,7 @@ class User(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
     email: Mapped[str]
-    password_hash: Mapped[str]
+    password_hash: Mapped[str | None]  # empty until an invited person has used their link
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -64,6 +64,44 @@ class RefreshToken(Base):
     user_id: Mapped[UUID]
     expires_at: Mapped[datetime]
     revoked_at: Mapped[datetime | None]
+
+
+class Invitation(Base):
+    """A link that lets someone choose their password. Only a hash of it is kept, and it works once."""
+
+    __tablename__ = "invitations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["org_id", "user_id"], ["memberships.org_id", "memberships.user_id"], ondelete="CASCADE"
+        ),
+        UniqueConstraint("user_id", name="invitations_user_id_key"),
+    )
+
+    token_hash: Mapped[str] = mapped_column(primary_key=True)
+    org_id: Mapped[UUID]
+    user_id: Mapped[UUID]
+    expires_at: Mapped[datetime]
+
+
+class RateLimit(Base):
+    """How often something was done since the count last started again. The key is a hash of what and who."""
+
+    __tablename__ = "rate_limits"
+    __table_args__ = (Index("rate_limits_resets_at_idx", "resets_at"),)
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    count: Mapped[int]
+    resets_at: Mapped[datetime]
+
+
+class Spending(Base):
+    """What an organisation's questions and files cost in a day, by UTC. Stays when a conversation is deleted."""
+
+    __tablename__ = "spending"
+
+    org_id: Mapped[UUID] = mapped_column(ForeignKey("organisations.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
 
 
 class Document(Base):

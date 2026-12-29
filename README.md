@@ -4,7 +4,7 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 6 of 7.** You can upload PDF and Word files, ask all or some of them, ask on about an answer, and get cited answers that are checked against their sources. A fixed test set scores how good they are.
+> **Status: milestone 6 of 7.** You can upload PDF and Word files, ask all or some of them, ask on about an answer, and get cited answers that are checked against their sources. Admins can invite colleagues. A fixed test set scores how good they are.
 
 ## Milestones
 
@@ -31,7 +31,33 @@ One missing filter in one query shouldn't be enough to show a company's files to
 
 `tests/test_isolation.py` tries to break this through the API and in the database. One of its tests fails if a later table is added without a policy.
 
-Organisations, users, memberships and refresh tokens have no such policy, because sign-in has to read them before the organisation is known. The code guards those.
+Organisations, users, memberships, invitations and refresh tokens have no such policy, because sign-in has to read them before the organisation is known. The code guards those.
+
+## Who can do what
+
+| Role | Can |
+|---|---|
+| Viewer | Read documents, search and ask questions |
+| Editor | Also upload, reprocess and delete documents |
+| Admin | Also invite people, change roles and remove members |
+
+Whoever creates the organisation is its first admin. On the **Members** page, an admin enters a colleague's email and gets a link to send them. The app sends no email itself. The link works once, within 7 days, and lets that person choose a password. Only a hash of it is kept, and it sits in the part of the address that browsers don't send to servers, so it doesn't end up in a log.
+
+The role is read from the database on every request, so a change or removal counts at once. An organisation always keeps at least one admin. Removing someone deletes their account and conversations, and the documents they uploaded stay. `tests/test_members.py` lists the least role for each endpoint and tries all three on every one. It fails when an endpoint is added without deciding who may use it.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| Questions and searches | 10 a minute for each person |
+| Uploads and reprocessing | 100 an hour for each person |
+| Failed sign-ins | 10 in 15 minutes for each email |
+| Sign-ins from one network address | 50 in 15 minutes |
+| New organisations from one network address | 10 an hour |
+| Invitations | 50 an hour for each admin |
+| Spending | $1 a day for each organisation, about 1,300 questions |
+
+Past a limit, the reply is a 429 that says when to try again, also in `Retry-After`. The counts are in PostgreSQL, so they survive a restart and hold for several copies of the API together. Set `DAILY_BUDGET_USD` to change the daily amount. It covers answers and the reading of documents, at the prices of Gemini's paid tier, and starts again at midnight UTC. A question's cost is only known afterwards, so the last few of a day can go slightly over. Turning a question into a vector isn't counted, because it costs about $0.000004.
 
 ## How a file is read
 
@@ -69,6 +95,11 @@ Each question is logged with the passages used, the model that answered, the sha
 | `POST /v1/auth/login` | Get an access token (15 minutes) and a refresh token (30 days) |
 | `POST /v1/auth/refresh` | Swap a refresh token for a new pair. Using one twice ends every session |
 | `POST /v1/auth/logout` | End this session |
+| `POST /v1/auth/accept-invitation` | Choose a password with the token from an invitation, and sign in |
+| `GET /v1/members` | List members and open invitations, a page at a time. Admins |
+| `POST /v1/members` | Invite an email with a role, and get its token. Again for the same email replaces an unused one. Admins |
+| `PATCH /v1/members/{user_id}` | Change a role. Admins |
+| `DELETE /v1/members/{user_id}` | Remove someone, or withdraw their invitation. Admins |
 | `GET /v1/documents` | List documents, a page at a time |
 | `GET /v1/documents/{id}` | One document's details |
 | `POST /v1/documents/upload` | Upload a PDF or Word file, up to 25 MB, with an optional date and tags. Editors and admins |
@@ -198,8 +229,10 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Tables in a PDF come out as plain lines of text, without their columns.
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
-- Nothing slows down repeated sign-in attempts yet. Rate limits come in milestone 7, so don't put it online for real users before then.
-- Each user belongs to one organisation, and an admin can't add colleagues until milestone 7.
+- Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
+- There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
+- Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.
+- Every member can read all of the organisation's documents.
 
 ## Contact
 

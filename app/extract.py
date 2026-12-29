@@ -28,6 +28,7 @@ FAILURES = {
     "file_missing": "The original file is no longer in storage. Delete this document and upload it again.",
     "storage_unavailable": "File storage couldn't be reached. Try processing the document again.",
     "embedding_unavailable": "Gemini couldn't be reached or its limit was used up. Try processing the document again.",
+    "daily_limit_reached": "Your organisation used up its limit for today. Try processing the document again tomorrow.",
     "embedding_refused": "Gemini refused the request. Ask whoever runs this service to check its key and settings.",
     "worker_stopped": "Processing kept stopping part-way. Try again, or upload a simpler version of the file.",
     "internal_error": "Something went wrong on our side while reading this file.",

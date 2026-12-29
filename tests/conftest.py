@@ -73,8 +73,26 @@ def api():
         yield client
 
 
+class Colleague:
+    """A person who joined an organisation with an invitation."""
+
+    def __init__(self, api, admin, role, email):
+        self.email = email
+        invited = api.post("/v1/members", json={"email": email, "role": role}, headers=admin.headers)
+        assert invited.status_code == 201, invited.text
+        self.user_id, self.invitation = invited.json()["user_id"], invited.json()["invitation_token"]
+        joined = self.accept(api)
+        assert joined.status_code == 200, joined.text
+        self.tokens = joined.json()
+        self.headers = {"Authorization": f"Bearer {self.tokens['access_token']}"}
+
+    def accept(self, api, **change):
+        body = {"token": self.invitation, "email": self.email, "password": PASSWORD} | change
+        return api.post("/v1/auth/accept-invitation", json=body)
+
+
 class Account:
-    """A person signed in to their organisation, with a document of their own."""
+    """The admin of an organisation, signed in, with a document of their own."""
 
     def __init__(self, api, name):
         body = {"organisation_name": name, "email": f"admin@{name}.example", "password": PASSWORD}
@@ -85,6 +103,9 @@ class Account:
         self.email = body["email"]
         self.headers = {"Authorization": f"Bearer {self.tokens['access_token']}"}
         self.document_id = self.add_document(f"{name}.pdf")
+
+    def add_colleague(self, api, role="viewer", email="colleague@staff.example"):
+        return Colleague(api, self, role, email)
 
     def add_document(self, filename):
         with organisation_session(self.org_id) as db:
