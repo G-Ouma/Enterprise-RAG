@@ -18,11 +18,12 @@ from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.orm import Session
 
 from app import ai
-from app.auth import CurrentMember, Member, no_nul
+from app.auth import Member, no_nul
 from app.config import EMBEDDING_MODEL, SEARCH_MODE
 from app.db import organisation_session
 from app.documents import Tag
 from app.models import Chunk, Document, QueryRun, QueryRunChunk
+from app.spending import Searcher
 
 router = APIRouter(tags=["questions"])
 
@@ -245,7 +246,7 @@ class SearchOut(BaseModel):
 
 
 @router.post("/search")
-def search(body: SearchRequest, member: CurrentMember) -> SearchOut:
+def search(body: SearchRequest, member: Searcher) -> SearchOut:
     """Ranked passages, with no written answer."""
     passages, took = find(member, body.query, body.top_k, body.mode, body.filters)
     run = QueryRun(

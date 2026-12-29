@@ -10,8 +10,8 @@ from app.db import SessionLocal, organisation_session
 from app.models import Base, Document
 from tests.conftest import owner
 
-IDENTITY = {"organisations", "users", "memberships", "refresh_tokens"}
-NOT_CUSTOMER_DATA = {"eval_runs"}
+IDENTITY = {"organisations", "users", "memberships", "refresh_tokens", "invitations"}
+NOT_CUSTOMER_DATA = {"eval_runs", "rate_limits"}
 
 
 def test_asking_for_another_organisations_record_by_id_gets_nothing(api, acme, zenith):

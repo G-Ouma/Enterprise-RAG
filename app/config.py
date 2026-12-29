@@ -9,12 +9,22 @@ load_dotenv()
 
 ACCESS_TOKEN_MINUTES = 15
 REFRESH_TOKEN_DAYS = 30
+INVITATION_DAYS = 7
 MIN_SECRET = 32
+
+# How often something may be done, and within how many seconds
+SIGN_INS_PER_EMAIL = (10, 15 * 60)  # that failed
+SIGN_INS_PER_ADDRESS = (50, 15 * 60)  # more, because a whole office can share one address
+SIGN_UPS_PER_ADDRESS = (10, 60 * 60)
+INVITATIONS_PER_ADMIN = (50, 60 * 60)
+QUESTIONS_PER_MEMBER = (10, 60)
+UPLOADS_PER_MEMBER = (100, 60 * 60)
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 MAX_PAGES = 500
 
 EMBEDDING_MODEL = "gemini-embedding-2"
+EMBEDDING_PRICE = Decimal("0.20")  # US dollars for a million tokens on the paid tier, December 2026
 EMBEDDING_SIZE = 1536  # fixed by the chunks table: changing it needs a migration and new embeddings for every file
 
 ANSWER_MODEL = "gemini-3.5-flash-lite"
@@ -55,6 +65,14 @@ def database_url(name: str) -> str:
         if url.startswith(prefix):
             return "postgresql+psycopg://" + url.removeprefix(prefix)
     return url
+
+
+def daily_budget() -> Decimal:
+    """What each organisation may use a day, in US dollars at the prices of Gemini's paid tier."""
+    value = os.getenv("DAILY_BUDGET_USD", "").strip() or "1"
+    if not re.fullmatch(r"\d{1,6}(\.\d{1,6})?", value):
+        raise RuntimeError("DAILY_BUDGET_USD must be an amount such as 2.50.")
+    return Decimal(value)
 
 
 def jwt_secret() -> str:

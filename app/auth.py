@@ -2,20 +2,23 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import ACCESS_TOKEN_MINUTES, REFRESH_TOKEN_DAYS
+from app.config import (
+    ACCESS_TOKEN_MINUTES, REFRESH_TOKEN_DAYS, SIGN_INS_PER_ADDRESS, SIGN_INS_PER_EMAIL, SIGN_UPS_PER_ADDRESS,
+)
 from app.db import get_db, organisation_session
 from app.errors import ApiError
-from app.models import Membership, Organisation, RefreshToken, User
+from app.limits import ClientAddress, forget, limit
+from app.models import Invitation, Membership, Organisation, RefreshToken, User
 from app.security import (
     NOBODY, hash_password, make_access_token, now, password_matches, read_access_token, secrets, token_hash,
 )
@@ -38,17 +41,25 @@ Email = Annotated[
 OrganisationName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100), AfterValidator(no_nul)
 ]
+NewPassword = Annotated[str, Field(min_length=10, max_length=200)]
+Role = Literal["admin", "editor", "viewer"]
 
 
 class Registration(BaseModel):
     organisation_name: OrganisationName
     email: Email
-    password: str = Field(min_length=10, max_length=200)
+    password: NewPassword
 
 
 class Credentials(BaseModel):
     email: Email
     password: str = Field(max_length=200)
+
+
+class Acceptance(BaseModel):
+    token: str = Field(max_length=200)
+    email: Email
+    password: NewPassword
 
 
 class RefreshRequest(BaseModel):
@@ -60,6 +71,7 @@ class Tokens(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     expires_in: int = ACCESS_TOKEN_MINUTES * 60
+    role: Role  # so that an app can hide what this person can't do
 
 
 class Registered(Tokens):
@@ -74,11 +86,12 @@ class Member:
     role: str
 
 
-def issue_tokens(db: Session, org_id: UUID, user_id: UUID) -> Tokens:
+def issue_tokens(db: Session, membership: Membership) -> Tokens:
+    org_id, user_id = membership.org_id, membership.user_id
     refresh = secrets.token_urlsafe(32)
     expires = now() + timedelta(days=REFRESH_TOKEN_DAYS)
     db.add(RefreshToken(token_hash=token_hash(refresh), org_id=org_id, user_id=user_id, expires_at=expires))
-    return Tokens(access_token=make_access_token(org_id, user_id), refresh_token=refresh)
+    return Tokens(access_token=make_access_token(org_id, user_id), refresh_token=refresh, role=membership.role)
 
 
 def current_member(
@@ -109,14 +122,22 @@ def editor_only(member: CurrentMember) -> Member:
     return member
 
 
+def admin_only(member: CurrentMember) -> Member:
+    if member.role != "admin":
+        raise ApiError(403, "role_too_low", "Only an admin can do this.")
+    return member
+
+
 Editor = Annotated[Member, Depends(editor_only)]
+Admin = Annotated[Member, Depends(admin_only)]
 
 # Use this for all customer data: the session can only see the member's own organisation.
 OrganisationDb = Annotated[Session, Depends(get_organisation_db)]
 
 
 @router.post("/register", status_code=201)
-def register(body: Registration, db: Db) -> Registered:
+def register(body: Registration, db: Db, address: ClientAddress) -> Registered:
+    limit("sign-up address", address, SIGN_UPS_PER_ADDRESS)
     organisation = Organisation(name=body.organisation_name)
     user = User(email=body.email, password_hash=hash_password(body.password))
     db.add_all([organisation, user])
@@ -124,22 +145,44 @@ def register(body: Registration, db: Db) -> Registered:
         db.flush()
     except IntegrityError:
         raise ApiError(409, "email_taken", "There is already an account with that email.") from None
-    db.add(Membership(org_id=organisation.id, user_id=user.id, role="admin"))
+    membership = Membership(org_id=organisation.id, user_id=user.id, role="admin")
+    db.add(membership)
     db.flush()
-    tokens = issue_tokens(db, organisation.id, user.id)
+    tokens = issue_tokens(db, membership)
     db.commit()
     return Registered(**tokens.model_dump(), organisation_id=organisation.id, user_id=user.id)
 
 
 @router.post("/login")
-def login(body: Credentials, db: Db) -> Tokens:
+def login(body: Credentials, db: Db, address: ClientAddress) -> Tokens:
+    # Counted before the password is checked, so that many guesses at the same moment can't slip through.
+    limit("sign-in address", address, SIGN_INS_PER_ADDRESS)
+    limit("sign-in", body.email, SIGN_INS_PER_EMAIL)
     user = db.scalar(select(User).where(func.lower(User.email) == body.email))
-    matches = password_matches(body.password, user.password_hash if user else NOBODY)
-    # A user has one organisation until milestone 7 adds member management.
+    matches = password_matches(body.password, user and user.password_hash or NOBODY)
+    # Members are only ever added with a new account, so a user has one organisation.
     membership = db.scalar(select(Membership).where(Membership.user_id == user.id)) if user and matches else None
     if not membership:
         raise ApiError(401, "wrong_credentials", "That email and password don't match.")
-    tokens = issue_tokens(db, membership.org_id, membership.user_id)
+    tokens = issue_tokens(db, membership)
+    db.commit()
+    forget("sign-in", body.email)
+    return tokens
+
+
+@router.post("/accept-invitation")
+def accept_invitation(body: Acceptance, db: Db) -> Tokens:
+    """Choose a password with the link from an admin. The link works once."""
+    invitation = db.get(Invitation, token_hash(body.token))
+    user = db.get(User, invitation.user_id, with_for_update=True) if invitation else None
+    # Deleting it says whether it's still there: someone else may have used or replaced it a moment ago.
+    unused = user and db.execute(delete(Invitation).where(Invitation.token_hash == invitation.token_hash)).rowcount
+    if not unused or invitation.expires_at < now():
+        raise ApiError(400, "invalid_invitation", "This link no longer works. Ask your admin for a new one.")
+    if user.email.lower() != body.email:
+        raise ApiError(400, "wrong_email", "This link was made for another email address. Enter the one your admin used.")
+    user.password_hash = hash_password(body.password)
+    tokens = issue_tokens(db, db.get(Membership, (invitation.org_id, invitation.user_id)))
     db.commit()
     return tokens
 
@@ -162,7 +205,7 @@ def refresh(body: RefreshRequest, db: Db) -> Tokens:
     if not saved or saved.revoked_at or saved.expires_at < now():
         raise ApiError(401, "invalid_refresh_token", "Sign in again to continue.")
     saved.revoked_at = now()
-    tokens = issue_tokens(db, saved.org_id, saved.user_id)
+    tokens = issue_tokens(db, db.get(Membership, (saved.org_id, saved.user_id)))
     db.commit()
     return tokens
 

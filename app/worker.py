@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import Row, delete, exists, func, insert, or_, select, text, update
@@ -17,11 +18,12 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app import ai, storage
-from app.config import EMBEDDING_MODEL, required
+from app.config import EMBEDDING_MODEL, daily_budget, required
 from app.db import problem_with_database, sessions
 from app.extract import ChunkText, UnreadableFile, extract, make_chunks
 from app.logs import log, set_up_logging
 from app.models import Chunk, Document, IngestionJob, SavedEmbedding
+from app.spending import add_spending, embedding_cost, over_budget
 
 MAX_ATTEMPTS = 3
 STALE = timedelta(minutes=10)  # a running job with no sign of life for this long lost its worker
@@ -42,6 +44,10 @@ class Claim:
 
 class ClaimLost(Exception):
     """The document was deleted, or another worker took over because this one was silent for too long."""
+
+
+class OverBudget(Exception):
+    """The organisation has used up its limit for today."""
 
 
 def open_session(org_id: UUID | None = None) -> Session:
@@ -99,10 +105,20 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
     enter_stage(claim, "chunking")
     chunks = make_chunks(blocks)
 
-    # Each batch is also a sign of life.
+    def before_batch() -> None:
+        enter_stage(claim, "embedding")  # each batch is also a sign of life
+        with open_session(claim.org_id) as db:
+            if over_budget(db, claim.org_id):
+                raise OverBudget
+
+    sizes = {fingerprint(with_section(chunk)): chunk.token_count for chunk in chunks}
+
+    def save(new: dict[str, list[float]]) -> None:
+        save_embeddings(claim, new, embedding_cost(sum(sizes[key] for key in new)))
+
     vectors = embed(
-        chunks, document.filename, lambda: enter_stage(claim, "embedding"), should_stop,
-        load_embeddings(claim, document.filename, chunks), lambda new: save_embeddings(claim, new),
+        chunks, document.filename, before_batch, should_stop,
+        load_embeddings(claim, document.filename, chunks), save,
     )
 
     enter_stage(claim, "storing")
@@ -185,13 +201,14 @@ def load_embeddings(claim: Claim, filename: str, chunks: list[ChunkText]) -> dic
     }
 
 
-def save_embeddings(claim: Claim, new: dict[str, list[float]]) -> None:
+def save_embeddings(claim: Claim, new: dict[str, list[float]], cost: Decimal) -> None:
     with open_session(claim.org_id) as db:
         update_job(db, claim, locked_at=func.now())
         db.execute(insert_new(SavedEmbedding).on_conflict_do_nothing(), [
             {"org_id": claim.org_id, "document_id": claim.document_id, "fingerprint": key, "embedding": vector}
             for key, vector in new.items()
         ])
+        add_spending(db, claim.org_id, cost)
         db.commit()
 
 
@@ -249,6 +266,8 @@ def run_one(should_stop: Callable[[float], bool] = lambda seconds: True) -> bool
             record_failure(claim, "file_missing", try_again=False)
         except storage.StorageUnavailable:
             record_failure(claim, "storage_unavailable", try_again=True)
+        except OverBudget:
+            record_failure(claim, "daily_limit_reached", try_again=False)
         except ai.AIUnavailable:
             record_failure(claim, "embedding_unavailable", try_again=True)
         except ai.AIRefused as error:
@@ -296,6 +315,7 @@ def run(should_stop: Callable[[float], bool]) -> None:
 
 def main() -> None:
     set_up_logging()
+    daily_budget()  # stop now if it can't be read, not at the first file
     required("GEMINI_API_KEY")
     storage.bucket()
     with open_session() as db:

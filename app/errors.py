@@ -15,8 +15,9 @@ AI_REFUSED = ("ai_refused", "Gemini couldn't handle this. Try other words, or as
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, retry_after: int | None = None):
         super().__init__(message)
+        self.retry_after = retry_after  # seconds
         self.status, self.code, self.message = status, code, message
 
 
@@ -28,7 +29,9 @@ def error_response(status: int, code: str, message: str, headers: dict | None = 
 def add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     def known(request: Request, error: ApiError):
-        headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
+        headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else {}
+        if error.retry_after:
+            headers["Retry-After"] = str(error.retry_after)
         return error_response(error.status, error.code, error.message, headers)
 
     @app.exception_handler(HTTPException)

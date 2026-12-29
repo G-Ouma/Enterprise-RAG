@@ -9,8 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import auth, chat, conversations, documents, search, storage, worker
-from app.config import jwt_secret, required
+from app import auth, chat, conversations, documents, members, search, storage, worker
+from app.config import daily_budget, jwt_secret, required
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
 from app.limits import BodyLimit
@@ -21,6 +21,7 @@ from app.logs import RequestLog, log, set_up_logging
 async def lifespan(app: FastAPI):
     set_up_logging()
     jwt_secret()  # stop now if it's missing, not at the first sign-in
+    daily_budget()
     storage.check_settings()
     required("GEMINI_API_KEY")
     with SessionLocal() as db:
@@ -37,6 +38,7 @@ app.add_middleware(BodyLimit)
 app.add_middleware(RequestLog)  # added last, so it also covers what BodyLimit refuses
 add_error_handlers(app)
 app.include_router(auth.router, prefix="/v1")
+app.include_router(members.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
 app.include_router(search.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")

@@ -12,6 +12,8 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+const showDay = (moment) => new Date(moment).toLocaleDateString(undefined, { dateStyle: "medium" });
+
 let noticeTimer;
 function notify(message) {
   const notice = $("#notice");
@@ -44,7 +46,7 @@ function action(run) {
 // Kept for this tab only, and gone when it closes.
 const session = {
   get: () => JSON.parse(sessionStorage.getItem("session") ?? "null"),
-  set: ({ access_token, refresh_token }) => sessionStorage.setItem("session", JSON.stringify({ access_token, refresh_token })),
+  set: ({ access_token, refresh_token, role }) => sessionStorage.setItem("session", JSON.stringify({ access_token, refresh_token, role })),
   clear: () => sessionStorage.removeItem("session"),
 };
 
@@ -64,7 +66,10 @@ let renewing = null;
 function renew() {
   renewing ??= (async () => {
     const response = await send("auth/refresh", { method: "POST", body: { refresh_token: session.get().refresh_token } });
-    if (response.ok) session.set(await response.json());
+    if (response.ok) {
+      session.set(await response.json());
+      showRole();
+    }
     else if (response.status === 401) session.clear();
     return response.ok;
   })().finally(() => (renewing = null));
@@ -104,16 +109,43 @@ async function* streamed(response) {
 
 // --- Signing in ---
 
+const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
+
+// An admin's invitation link ends in #join=<token>. That part of an address is never sent to a server.
+const invitation = () => location.hash.startsWith("#join=") && location.hash.slice("#join=".length);
+
+function showInvitation() {
+  $("#app").hidden = true;
+  $("#welcome").replaceChildren(el("form", {
+    onsubmit: action(async (form) => {
+      const body = { token: invitation(), ...Object.fromEntries(new FormData(form)) };
+      const joined = await api("auth/accept-invitation", { method: "POST", body });
+      clearTimeout(refresh);
+      startOver(); // someone else may have been signed in here
+      forgetChoices();
+      session.set(joined);
+      history.replaceState(null, "", "#ask");
+      route();
+    }),
+  },
+  el("div", {}, el("h1", {}, "You've been invited"),
+    el("p", { className: "quiet" }, "Choose a password to ask questions about your organisation's documents.")),
+  field("Email your invitation was made for", "email", "email", { autocomplete: "username" }),
+  field("Password (at least 10 characters)", "password", "password", { minLength: 10, autocomplete: "new-password" }),
+  el("button", { className: "main" }, "Join"),
+  el("button", { type: "button", className: "plain", onclick: () => (location.hash = "ask") }, "I already have an account")));
+  $("#welcome").hidden = false;
+}
+
 function showWelcome(isNew = false) {
   clearTimeout(refresh);
   startOver(); // the next person to sign in may be someone else
   forgetChoices();
   $("#app").hidden = true;
-  const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
   $("#welcome").replaceChildren(el("form", {
     onsubmit: action(async (form) => {
       session.set(await api(isNew ? "auth/register" : "auth/login", { method: "POST", body: Object.fromEntries(new FormData(form)) }));
-      start();
+      route();
     }),
   },
   el("div", {}, el("h1", {}, isNew ? "Create an organisation" : "Sign in"),
@@ -248,7 +280,7 @@ function earlier(show) {
           box.open = false;
         }),
       }, title),
-      el("span", { className: "quiet small" }, new Date(updated_at).toLocaleDateString(undefined, { dateStyle: "medium" })),
+      el("span", { className: "quiet small" }, showDay(updated_at)),
       el("button", {
         type: "button", className: "plain small bad",
         onclick: action(async (button) => {
@@ -502,6 +534,7 @@ const STATUS = { queued: "Waiting", processing: "Reading…", ready: "Ready", fa
 let refresh = null; // timer that keeps the table up to date
 
 async function documentsPage(page) {
+  const canChange = session.get().role !== "viewer";
   const list = el("div");
   const upload = el("form", {
     className: "row",
@@ -573,26 +606,135 @@ async function documentsPage(page) {
         ].filter(Boolean).join(", ")),
         failure && el("div", { className: "bad small" }, failure)),
       el("td", {}, String(item.page_count ?? "")),
-      el("td", { className: "when" }, new Date(item.created_at).toLocaleDateString(undefined, { dateStyle: "medium" })),
+      el("td", { className: "when" }, showDay(item.created_at)),
       el("td", {}, STATUS[item.status]),
-      el("td", { className: "act" }, retry, openButton(item.id, "Open"), remove));
+      el("td", { className: "act" }, canChange && retry, openButton(item.id, "Open"), canChange && remove));
   }
 
   page.replaceChildren(el("div", { className: "stack" },
     el("div", {}, el("h1", {}, "Documents"),
       el("p", { className: "quiet" }, "Everyone in your organisation can read these. Their text is sent to Google Gemini, so don't add confidential files yet.")),
-    upload, list));
+    canChange && upload, list));
+  await showList();
+}
+
+// --- Members ---
+
+const ROLES = { viewer: "Viewer", editor: "Editor", admin: "Admin" };
+
+async function membersPage(page) {
+  const link = el("div");
+  const list = el("div");
+  const roles = (chosen, props) => el("select", props,
+    Object.entries(ROLES).map(([value, label]) => el("option", { value, selected: value === chosen }, label)));
+
+  async function invite(email, role) {
+    const { invitation_token, expires_at } = await api("members", { method: "POST", body: { email, role } });
+    const address = el("input", { readOnly: true, "aria-label": "Invitation link", value: `${location.origin}/#join=${invitation_token}` });
+    link.replaceChildren(el("div", { className: "source", role: "status" },
+      el("strong", {}, `Send this link to ${email}`),
+      el("p", { className: "quiet small" }, `It works once, until ${showDay(expires_at)}, and isn't shown again. Send it only to them: it lets whoever has it join in their place.`),
+      el("div", { className: "row" }, address, el("button", {
+        type: "button",
+        onclick: action(async (button) => {
+          address.select();
+          try {
+            await navigator.clipboard.writeText(address.value);
+          } catch {
+            throw new Error("Your browser didn't allow copying. Press Ctrl+C to copy the link.");
+          }
+          button.textContent = "Copied";
+        }),
+      }, "Copy"))));
+    link.scrollIntoView({ block: "nearest" });
+    await showList();
+  }
+
+  const add = el("form", {
+    className: "row",
+    onsubmit: action(async (form) => {
+      await invite(form.elements.email.value.trim(), form.elements.role.value);
+      form.reset();
+    }),
+  }, field("Email", "email", "email", { autocomplete: "off" }), el("label", {}, "Role", roles("viewer", { name: "role" })),
+  el("button", { className: "main" }, "Invite"));
+
+  async function showList() {
+    const items = [];
+    for (let cursor = ""; cursor !== null;) {
+      const found = await api(`members?limit=100${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+      items.push(...found.items);
+      cursor = found.next_cursor;
+    }
+    list.replaceChildren(el("div", { className: "table" }, el("table", {},
+      el("thead", {}, el("tr", {}, ["Email", "Role", "Added", ""].map((name) => el("th", { scope: "col" }, name)))),
+      el("tbody", {}, items.map(showMember)))));
+  }
+
+  function showMember({ user_id, email, role, joined, created_at }) {
+    const role_choice = roles(role, {
+      "aria-label": `Role of ${email}`,
+      onchange: async () => {
+        role_choice.disabled = true;
+        try {
+          await api(`members/${user_id}`, { method: "PATCH", body: { role: role_choice.value } });
+          await renew(); // it may be your own role
+          if (session.get().role !== "admin") location.hash = "ask";
+          else await showList();
+        } catch (error) {
+          notify(error.message);
+          role_choice.value = role;
+          role_choice.disabled = false;
+        }
+      },
+    });
+    const word = joined ? "Remove" : "Withdraw";
+    const warning = joined ? "Press again to remove them and their conversations" : "Press again to withdraw";
+    return el("tr", {},
+      el("td", {}, email, !joined && el("div", { className: "quiet small" }, "Invited, hasn't joined yet")),
+      el("td", {}, role_choice),
+      el("td", { className: "when" }, showDay(created_at)),
+      el("td", { className: "act" },
+        !joined && el("button", { type: "button", className: "plain small", onclick: action(() => invite(email, role)) }, "New link"),
+        el("button", {
+          type: "button", className: "plain small bad",
+          onclick: action(async (button) => {
+            if (button.textContent === word) {
+              button.textContent = warning;
+              return;
+            }
+            await api(`members/${user_id}`, { method: "DELETE" });
+            link.replaceChildren(); // the link on show may be the one that was withdrawn
+            await showList();
+          }),
+        }, word)));
+  }
+
+  page.replaceChildren(el("div", { className: "stack" },
+    el("div", {}, el("h1", {}, "Members"),
+      el("p", { className: "quiet" }, "Viewers can read documents and ask questions. Editors can also upload and delete documents. Admins can also manage members. A new role counts at once, but their page can take up to 15 minutes to show it.")),
+    add, link, list));
   await showList();
 }
 
 // --- Moving around ---
 
-const PAGES = { ask: askPage, documents: documentsPage };
+const PAGES = { ask: askPage, documents: documentsPage, members: membersPage };
+
+function showRole() {
+  $('nav a[href="#members"]').hidden = session.get()?.role !== "admin";
+}
 
 async function route() {
-  if (!session.get()) return;
+  if (invitation()) return showInvitation();
+  if (!session.get()) return showWelcome();
+  $("#app").hidden = false;
+  $("#welcome").hidden = true;
+  $("#welcome").replaceChildren();
+  showRole();
   clearTimeout(refresh);
-  const name = location.hash.slice(1) in PAGES ? location.hash.slice(1) : "ask";
+  let name = location.hash.slice(1) in PAGES ? location.hash.slice(1) : "ask";
+  if (name === "members" && session.get().role !== "admin") name = "ask";
   for (const link of document.querySelectorAll("nav a")) {
     if (link.getAttribute("href") === `#${name}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -607,14 +749,6 @@ async function route() {
   }
 }
 
-function start() {
-  if (!session.get()) return showWelcome();
-  $("#welcome").hidden = true;
-  $("#welcome").replaceChildren();
-  $("#app").hidden = false;
-  return route();
-}
-
 $("#sign-out").addEventListener("click", action(async () => {
   const { refresh_token } = session.get();
   try {
@@ -625,4 +759,4 @@ $("#sign-out").addEventListener("click", action(async () => {
   }
 }));
 addEventListener("hashchange", route);
-start();
+route();

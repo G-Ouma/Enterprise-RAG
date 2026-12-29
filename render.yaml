@@ -13,6 +13,8 @@ services:
     envVars:
       - key: RUN_WORKER
         value: "true"
+      - key: CLIENT_ADDRESS_HEADER
+        value: CF-Connecting-IP  # set by the Cloudflare proxy in front of Render, so visitors can't make it up
       - key: JWT_SECRET
         generateValue: true
       - key: OWNER_DATABASE_URL

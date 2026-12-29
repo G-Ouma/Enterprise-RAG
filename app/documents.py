@@ -18,6 +18,7 @@ from app.errors import ApiError
 from app.extract import FAILURES, PDF, detect_type
 from app.models import Document, IngestionJob
 from app.paging import after, make_cursor
+from app.spending import Uploader
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -98,7 +99,7 @@ def list_documents(
 
 @router.post("/upload", status_code=202, responses={200: {"model": UploadOut, "description": "Already uploaded"}})
 def upload_document(
-    member: Editor, db: OrganisationDb, response: Response,
+    member: Uploader, db: OrganisationDb, response: Response,
     file: Annotated[UploadFile, File()],
     document_date: Annotated[date | None, Form()] = None,
     tags: Annotated[list[Tag], Form(), Field(max_length=20)] = [],
@@ -173,7 +174,7 @@ def get_file(document_id: UUID, member: CurrentMember, db: OrganisationDb) -> Fi
 
 
 @router.post("/{document_id}/reprocess", status_code=202)
-def reprocess_document(document_id: UUID, member: Editor, db: OrganisationDb) -> UploadOut:
+def reprocess_document(document_id: UUID, member: Uploader, db: OrganisationDb) -> UploadOut:
     document = find_document(db, member, document_id)
     job = IngestionJob(org_id=member.org_id, document_id=document_id)
     db.add(job)

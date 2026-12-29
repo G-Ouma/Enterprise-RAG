@@ -2,6 +2,7 @@
 scanned PDF fails with a clear reason."""
 import threading
 from datetime import timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import httpx
@@ -361,7 +362,7 @@ def test_a_worker_that_lost_its_job_saves_nothing(api, acme, gemini):
     with owner.begin() as connection:
         connection.execute(text("UPDATE ingestion_jobs SET attempts = attempts + 1"))
     with pytest.raises(worker.ClaimLost):
-        worker.save_embeddings(claim, {"x": gemini.vector("x")})
+        worker.save_embeddings(claim, {"x": gemini.vector("x")}, Decimal(0))
     assert saved(acme) == 0
 
 

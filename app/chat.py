@@ -8,9 +8,10 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 
 from app import ai
-from app.auth import CurrentMember, Member
+from app.auth import Member
 from app.config import ANSWER_MODEL, ANSWER_PASSAGES, EMBEDDING_MODEL, SEARCH_MODE
 from app.conversations import CitationOut, own_conversation
 from app.db import organisation_session
@@ -22,6 +23,7 @@ from app.grounding import (
 from app.logs import log
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun
 from app.search import EVERYTHING, Filters, Passage, Question, find, log_run, milliseconds_since, still_there
+from app.spending import Asker, add_spending
 
 router = APIRouter(tags=["questions"])
 
@@ -79,7 +81,7 @@ class ChatOut(BaseModel):
     "description": "A stream of events (start, token, citations, then done or error), or JSON when stream is false",
     "content": {"text/event-stream": {}},
 }})
-def chat(body: ChatRequest, member: CurrentMember):
+def chat(body: ChatRequest, member: Asker):
     # Searching first means that a problem there is still an ordinary error, not one inside a stream.
     started = time.perf_counter()
     follow_up, question = None, body.question
@@ -200,6 +202,8 @@ class Answer:
         self.run.groundedness = check.groundedness
         self.run.config = {**self.run.config, "answer_model": self.usage.model, "check_model": check.usage.model}
         with organisation_session(org_id) as db:
+            add_spending(db, org_id, self.run.cost_usd)
+            db.commit()  # it was spent, even if the rest can't be kept
             if self.follow_up:
                 try:
                     own_conversation(db, self.member, self.conversation_id, lock=True).updated_at = func.now()
@@ -209,7 +213,10 @@ class Answer:
                 db.add(Conversation(
                     id=self.conversation_id, org_id=org_id, user_id=self.member.user_id, title=self.asked[:80]
                 ))
-            db.flush()
+            try:
+                db.flush()
+            except IntegrityError:  # removed from the organisation while the answer was written
+                return
             db.add(Message(org_id=org_id, conversation_id=self.conversation_id, role="user", content=self.asked))
             db.flush()
             db.add(Message(
