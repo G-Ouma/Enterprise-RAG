@@ -165,7 +165,7 @@ def test_vectors_are_only_asked_for_once(monkeypatch, tmp_path):
         return [[len(text) / 3] * 4 for text in texts]
 
     monkeypatch.setattr(ai, "embed", embed)
-    file = tmp_path / "downloads" / "vectors.npz"
+    file = tmp_path / "vectors.npz"
     with saved_vectors(file):
         first = ai.embed(["one", "three", "one"])
     with pytest.raises(ai.DailyLimitReached), saved_vectors(file):

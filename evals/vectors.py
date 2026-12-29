@@ -1,4 +1,4 @@
-"""Keep Gemini's vectors for the test set between runs. Its free tier allows only 1,000 a day, and the texts rarely change."""
+"""Gemini's vectors for the test set, kept in the repository: the free tier allows 1,000 a day, and the texts rarely change."""
 import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,7 +9,7 @@ import numpy as np
 from app import ai
 from app.config import EMBEDDING_MODEL, EMBEDDING_SIZE
 
-FILE = Path(__file__).parent / "downloads" / "vectors.npz"
+FILE = Path(__file__).parent / "vectors.npz"
 
 
 @contextmanager
@@ -33,5 +33,5 @@ def saved_vectors(file: Path = FILE) -> Iterator[None]:
     finally:
         ai.embed = ask
         if len(known) > before:
-            file.parent.mkdir(exist_ok=True)
             np.savez(file, **known)
+            print(f"Gemini made {len(known) - before} new vectors. Commit {file.name} to reuse them.", flush=True)
