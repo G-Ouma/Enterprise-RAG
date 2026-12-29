@@ -181,7 +181,11 @@ class Answer:
                 for marker, passage in cited.items()
             ]}
             if cited:
-                check = check_statements(self.question, answer, cited)
+                checking_since = time.perf_counter()
+                try:
+                    check = check_statements(self.question, answer, cited)
+                finally:
+                    self.run.check_ms = milliseconds_since(checking_since)
                 if check.is_a_refusal:  # so it's shown and counted like any other
                     status, answer, cited = "insufficient_evidence", NOT_COVERED, {}
                     yield "citations", {"citations": []}

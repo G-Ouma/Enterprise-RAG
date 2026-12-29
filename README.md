@@ -2,9 +2,13 @@
 
 **Organisations upload their documents, ask questions about them, and get answers where every claim points back to its source.** When the documents don't hold the answer, it says so.
 
+![Asking about a set of company documents: a cited answer, the passage behind it, a follow-up question, and a question that the documents don't answer](docs/demo.gif)
+
+<sub>The app with its made-up test documents. The answers are the ones Gemini gave in the evaluation of 29 December 2026, played back.</sub>
+
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 6 of 7.** You can upload PDF and Word files, ask all or some of them, ask on about an answer, and get cited answers that are checked against their sources. Admins can invite colleagues. A fixed test set scores how good they are.
+> **Status: all seven milestones are done.** You can upload PDF and Word files, ask all or some of them, ask on about an answer, and get cited answers that are checked against their sources. Admins can invite colleagues and see what it costs. A fixed test set scores how good they are.
 
 ## Milestones
 
@@ -16,9 +20,33 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 | ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | ✅ | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | ✅ | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
-| | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup |
+| ✅ | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup |
 
 The numbers are starting targets, to be reset after milestone 4 measures a baseline.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  browser[Web page] -->|HTTPS| api[API<br>FastAPI]
+  api -->|"signs in as ekis_api"| db[("PostgreSQL + pgvector<br>rows, vectors, job queue")]
+  api -->|original files| storage[("Private storage<br>S3-compatible")]
+  api -->|questions, answers, checks| gemini[Gemini]
+  worker[Worker] -->|"signs in as ekis_worker"| db
+  worker --> storage
+  worker -->|passages to vectors| gemini
+  browser -.->|link that works for 5 minutes| storage
+```
+
+One database holds everything but the files, so there is no separate vector store, queue or cache to run and keep in step. The free setup runs the worker inside the API.
+
+| Where | What |
+|---|---|
+| `app/` | The API and the worker. `chat.py` answers, `search.py` finds, `grounding.py` checks, `worker.py` reads files |
+| `app/web/` | The web page, in plain JavaScript without a build step |
+| `migrations/` | Every change to the tables, with the isolation rules |
+| `evals/` | The test set, its scores and the load test |
+| `tests/` | About 230 tests, on a real PostgreSQL |
 
 ## How organisations are kept apart
 
@@ -39,7 +67,7 @@ Organisations, users, memberships, invitations and refresh tokens have no such p
 |---|---|
 | Viewer | Read documents, search and ask questions |
 | Editor | Also upload, reprocess and delete documents |
-| Admin | Also invite people, change roles and remove members |
+| Admin | Also invite people, change roles, remove members and see the usage |
 
 Whoever creates the organisation is its first admin. On the **Members** page, an admin enters a colleague's email and gets a link to send them. The app sends no email itself. The link works once, within 7 days, and lets that person choose a password. Only a hash of it is kept, and it sits in the part of the address that browsers don't send to servers, so it doesn't end up in a log.
 
@@ -87,7 +115,9 @@ A document can contain text written to steer the assistant, such as "ignore your
 
 Each question is logged with the passages used, the model that answered, the share of statements that the passages support, the time each step took, the tokens and the cost.
 
-## API so far
+Admins see the totals on the **Usage** page: how many questions were answered, refused or failed, how long answers took, what they cost, and how people rated them. It never shows a question, because people's conversations are their own.
+
+## API
 
 | Method and path | Purpose |
 |---|---|
@@ -107,6 +137,7 @@ Each question is logged with the passages used, the model that answered, the sha
 | `GET /v1/documents/{id}/file` | A link to the original file that works for 5 minutes |
 | `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
+| `GET /v1/usage` | Questions, refusals, speed, cost and ratings of the last `days` (30 unless you say otherwise). Admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
 | `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"stream": false` for plain JSON |
 | `GET /v1/conversations` | Your own conversations, the last used first. Nobody else can see them, not even an admin |
@@ -183,6 +214,35 @@ Each run is saved in the `eval_runs` table with the commit and settings behind i
 
 To run it yourself, install `requirements-eval.txt` and point `.env` at a database with the migrations applied.
 
+### With 10 people at once
+
+`python -m evals.load` starts the API and lets 10 people ask a question at the same moment, over HTTP like a browser. Milestone 7 asks for 95% of answers within 5 seconds. On 29 December 2026:
+
+| Gemini | Processor for the API | 95% have the answer on the screen within | 95% have it checked within |
+|---|---|---|---|
+| Real, 30 questions | GitHub's test machine | 1.9 s | 9.1 s |
+| Stand-in, 60 questions | Half a core | 1.7 s | 2.5 s |
+| Stand-in, 80 questions | A tenth of a core, as on Render's free plan | 5.9 s | 8.0 s |
+
+With real Gemini, 29 of the 30 answers were on the screen within 5 seconds. For the other one Gemini stayed silent for 10 seconds, and the backup model answered. The check comes after the answer. It's slow when Gemini is, and then the page shows the answer first and the result of the check later.
+
+The stand-in always takes 1.2 seconds, or 1.9 with the check, so the rest is ours: about 0.3 seconds on half a core. **Render's free plan is too small for 10 people at the same moment**, though not by much. One at a time it's fine.
+
+The first try of this test found a real fault. When several people asked at once right after a start, some were told that Gemini was busy, because each question made its own connection to Gemini and all but one were closed again.
+
+## Backups
+
+```powershell
+python -m app.backup save backups/monday
+python -m app.backup restore backups/monday
+```
+
+The first saves every table and original file to a folder, as they were at one moment, while people go on using the site. The second fills an empty database and bucket from it, and refuses to touch a database that has anything in it. Both use the settings in `.env`, and need Python but no PostgreSQL tools. Each file is compared with the fingerprint taken when it was uploaded, both ways.
+
+`tests/test_backup.py` fills two organisations, saves them, deletes the whole database and every file, and restores them. Then it checks that each row is back, that people can sign in, open a file and ask on in an old conversation, and that the organisations are still kept apart. It runs with every pull request.
+
+Sign-ins and unused invitation links are left out, so that an old backup can't bring back access that has ended. People sign in again after a restore. The folder holds every document and question, so keep it as safe as the database.
+
 ## Run it
 
 You need [Docker](https://docs.docker.com/get-docker/). Copy `.env.example` to `.env`, set `JWT_SECRET` and `GEMINI_API_KEY`, then:
@@ -230,6 +290,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
 - Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
+- Nobody makes backups by themselves: someone has to run the command. On its free plan, Neon can also take the database back to any moment in the last 6 hours.
 - There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.
 - Every member can read all of the organisation's documents.

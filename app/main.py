@@ -9,8 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import auth, chat, conversations, documents, members, search, storage, worker
-from app.config import daily_budget, jwt_secret, required
+from app import ai, auth, chat, conversations, documents, members, search, storage, usage, worker
+from app.config import daily_budget, jwt_secret
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
 from app.limits import BodyLimit
@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
     jwt_secret()  # stop now if it's missing, not at the first sign-in
     daily_budget()
     storage.check_settings()
-    required("GEMINI_API_KEY")
+    ai.client()
     with SessionLocal() as db:
         problem = problem_with_database(db)
     if problem:
@@ -43,6 +43,7 @@ app.include_router(documents.router, prefix="/v1")
 app.include_router(search.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
 app.include_router(conversations.router, prefix="/v1")
+app.include_router(usage.router, prefix="/v1")
 
 WEB = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=WEB), name="web")

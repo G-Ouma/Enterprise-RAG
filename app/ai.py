@@ -52,6 +52,9 @@ class Usage:
 
 @cache
 def client() -> genai.Client:
+    """The API makes it at the start. If the first questions made it at the same moment, each would make one of its own,
+    and Google's library closes all but the one that is kept, in the middle of their requests.
+    """
     return genai.Client(
         api_key=required("GEMINI_API_KEY"),
         http_options=types.HttpOptions(

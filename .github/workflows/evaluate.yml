@@ -28,6 +28,10 @@ on:
         description: Judge the answers of this earlier run instead of writing new ones (the number in its address)
         type: string
         default: ""
+      load:
+        description: Only the load test, 10 people asking at once (about 90 Gemini requests)
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/evaluate.yml
@@ -99,8 +103,14 @@ jobs:
           path: earlier
           run-id: ${{ inputs.answers_from }}
           github-token: ${{ github.token }}
-      - if: steps.key.outputs.found
+      - if: steps.key.outputs.found && !inputs.load
         run: python -m evals.run $OPTIONS --output results.json
+      - if: steps.key.outputs.found && inputs.load
+        run: |
+          python -m evals.load --pretend
+          python -m evals.load
+        env:
+          JWT_SECRET: only-for-this-run-only-for-this-run
       - if: always() && steps.key.outputs.found
         uses: actions/upload-artifact@v4
         with:
