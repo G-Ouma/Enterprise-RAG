@@ -40,7 +40,7 @@ button:disabled { opacity: .55; cursor: default; }
 
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding: .75rem clamp(1rem, 4vw, 3rem);
          border-bottom: 1px solid var(--line); }
-nav { display: flex; gap: .25rem; flex: 1; }
+nav { display: flex; flex-wrap: wrap; gap: .25rem; flex: 1; }
 nav a { padding: .35rem .7rem; border-radius: 8px; text-decoration: none; color: inherit; }
 nav a:hover, nav a[aria-current] { background: var(--tint); }
 nav a[aria-current] { font-weight: 600; }

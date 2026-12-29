@@ -11,7 +11,7 @@ from app.models import Base, Document
 from tests.conftest import owner
 
 IDENTITY = {"organisations", "users", "memberships", "refresh_tokens", "invitations"}
-NOT_CUSTOMER_DATA = {"eval_runs", "rate_limits"}
+NOT_CUSTOMER_DATA = {"eval_runs", "rate_limits", "service_counts", "worker_status"}
 
 
 def test_asking_for_another_organisations_record_by_id_gets_nothing(api, acme, zenith):

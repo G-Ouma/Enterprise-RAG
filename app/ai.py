@@ -12,6 +12,7 @@ from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
 
+from app import health
 from app.config import (
     ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, QUICK_SECONDS, SILENCE_SECONDS,
     THINKING, required,
@@ -76,6 +77,29 @@ def translated(error: Exception) -> Exception:
     return error
 
 
+def failed(part: str, error: Exception) -> Exception:
+    """The error as one of ours, counted for the Status page if it's Gemini's."""
+    ours = translated(error)
+    if isinstance(ours, AIUnavailable | AIRefused):
+        health.went_wrong(part, explain(ours))
+    return ours
+
+
+def explain(error: AIUnavailable | AIRefused) -> str:
+    if isinstance(error, DailyLimitReached):
+        return "Today's limit is used up. It starts again at midnight in California"
+    return f"{'It refuses our requests' if isinstance(error, AIRefused) else 'Busy or out of reach'} ({error})"
+
+
+def check_access() -> None:
+    """Asks about the usual model instead of asking it something, which uses up none of the limits."""
+    options = types.HttpOptions(timeout=10_000, retry_options=types.HttpRetryOptions(attempts=1))
+    try:
+        client().models.get(model=ANSWER_MODEL, config=types.GetModelConfig(http_options=options))
+    except Exception as error:
+        raise translated(error) from error
+
+
 def embed_documents(texts: list[str], title: str) -> list[list[float]]:
     """One vector for each text. Gemini is told what a text is for with these prefixes, as its guide recommends."""
     return embed([f"title: {title} | text: {text}" for text in texts])
@@ -94,7 +118,8 @@ def embed(texts: list[str]) -> list[list[float]]:
             config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_SIZE),
         )
     except Exception as error:
-        raise translated(error) from error
+        raise failed("gemini_search", error) from error
+    health.went_well("gemini_search")
     vectors = [item.values for item in response.embeddings or []]
     if len(vectors) != len(texts) or any(len(vector) != EMBEDDING_SIZE for vector in vectors):
         raise AIRefused("Gemini returned vectors of the wrong number or size")
@@ -142,7 +167,8 @@ def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Itera
             if part.text:
                 yield part.text
     except Exception as error:
-        raise translated(error) from error
+        raise failed("gemini_answers", error) from error
+    health.went_well("gemini_answers")
     if finished != types.FinishReason.STOP:
         # Cut short, or blocked by Google's filters. Half an answer could mislead, so it doesn't count as one.
         raise AIRefused(f"The reply ended early: {finished.value if finished else 'no reason given'}")
@@ -167,7 +193,8 @@ def write_json(
             ),
         )
     except Exception as error:
-        raise translated(error) from error
+        raise failed("gemini_answers", error) from error
+    health.went_well("gemini_answers")
     count(usage, response.usage_metadata)
     return response.text or ""
 

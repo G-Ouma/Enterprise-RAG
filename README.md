@@ -42,11 +42,11 @@ One database holds everything but the files, so there is no separate vector stor
 
 | Where | What |
 |---|---|
-| `app/` | The API and the worker. `chat.py` answers, `search.py` finds, `grounding.py` checks, `worker.py` reads files |
+| `app/` | The API and the worker. `chat.py` answers, `search.py` finds, `grounding.py` checks, `worker.py` reads files, `status.py` looks after the rest |
 | `app/web/` | The web page, in plain JavaScript without a build step |
 | `migrations/` | Every change to the tables, with the isolation rules |
 | `evals/` | The test set, its scores and the load test |
-| `tests/` | About 230 tests, on a real PostgreSQL |
+| `tests/` | About 250 tests, on a real PostgreSQL |
 
 ## How organisations are kept apart
 
@@ -138,6 +138,7 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
 | `GET /v1/usage` | Questions, refusals, speed, cost and ratings of the last `days` (30 unless you say otherwise). Admins |
+| `GET /v1/status` | Whether each part of the service works, and your organisation's waiting and failed uploads. Admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
 | `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
 | `GET /v1/conversations` | Your own conversations, the last used first. Nobody else can see them, not even an admin |
@@ -146,6 +147,7 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `POST /v1/feedback` | Rate an answer you got: `rating` 1 or -1, with an optional `comment`. A new rating replaces the last one |
 | `GET /healthz` | The process is running |
 | `GET /readyz` | The database and pgvector version are usable |
+| `GET /statusz` | 200 if every part works. If not, a 503 that names those that don't, and nothing more |
 
 Every error has one shape, and its `request_id` matches a line in the logs:
 
@@ -230,6 +232,23 @@ The stand-in always takes 1.2 seconds, or 1.9 with the check, so the rest is our
 
 The first try of this test found a real fault. When several people asked at once right after a start, some were told that Gemini was busy, because each question made its own connection to Gemini and all but one were closed again.
 
+## When something breaks
+
+Admins have a **Status** page. It looks at each part for real, at most once a minute:
+
+| Part | It counts as a problem when |
+|---|---|
+| Database | It can't be reached, or more than 80% of its connections are in use |
+| Worker | It has shown no sign of life for 10 minutes |
+| Queue | An upload that could be read has waited for more than 30 minutes |
+| Reading uploads | 3 attempts failed within about 3 hours for a reason that isn't the file's, and none has worked since |
+| File storage | It doesn't accept a tiny test file, or 3 requests failed in the same way |
+| Gemini, for searching and for answers | It can't be reached, doesn't accept our key or model, or 3 requests failed in the same way. The daily limit is named as such |
+
+The test of Gemini asks about the model without asking it anything, so it uses up none of the free requests. The page also shows how many of the organisation's own uploads wait or failed, and why. Of everyone together it shows only percentages.
+
+**The alarm** is a GitHub workflow, [watch.yml](.github/workflows/watch.yml). Every three hours from 07:17 to 22:17 in Nairobi it asks the live site's `/statusz`. If something is still wrong after about four minutes, it opens an issue for the owner, and GitHub sends an email. The issue closes by itself when everything works again. It doesn't look more often because each visit wakes the free hosting, which has a limit of hours a month. For a paid service, let an uptime monitor ask `/statusz` every minute instead. GitHub stops scheduled workflows in a public repository after 60 days without a commit.
+
 ## Backups
 
 ```powershell
@@ -290,6 +309,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
 - Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
+- The alarm can be three hours late, or nine at night. The counts it uses are kept for a week.
 - Nobody makes backups by themselves: someone has to run the command. On its free plan, Neon can also take the database back to any moment in the last 6 hours.
 - There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.

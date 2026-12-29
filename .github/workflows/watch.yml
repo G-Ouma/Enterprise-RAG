@@ -1,0 +1,29 @@
+name: Watch the site
+
+# Asks the live site whether every part works. If not, it opens an issue for the owner, who gets an email from GitHub,
+# and closes it once everything works again.
+on:
+  schedule:
+    # 07:17 to 22:17 in Nairobi, every three hours. Each visit wakes the site, and free hosting has a limit of hours a month.
+    - cron: "17 4-19/3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: watch
+
+jobs:
+  watch:
+    if: github.repository == 'G-Ouma/Enterprise-RAG'  # not in copies of this repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash .github/watch.sh
+        env:
+          SITE: https://enterprise-rag-9pyq.onrender.com
+          OWNER: ${{ github.repository_owner }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
