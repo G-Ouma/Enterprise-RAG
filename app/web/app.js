@@ -712,17 +712,71 @@ async function membersPage(page) {
 
   page.replaceChildren(el("div", { className: "stack" },
     el("div", {}, el("h1", {}, "Members"),
-      el("p", { className: "quiet" }, "Viewers can read documents and ask questions. Editors can also upload and delete documents. Admins can also manage members. A new role counts at once, but their page can take up to 15 minutes to show it.")),
+      el("p", { className: "quiet" }, "Viewers can read documents and ask questions. Editors can also upload and delete documents. Admins can also manage members and see the usage. A new role counts at once, but their page can take up to 15 minutes to show it.")),
     add, link, list));
   await showList();
 }
 
-// --- Moving around ---
+// --- Usage ---
 
-const PAGES = { ask: askPage, documents: documentsPage, members: membersPage };
+async function usagePage(page) {
+  const report = el("div", { className: "stack" });
+  const dollars = (amount, digits = 2) => (0 < amount && amount < 10 ** -digits ? `under $${10 ** -digits}` : `$${Number(amount).toFixed(digits)}`);
+  const share = (part, whole) => (whole ? `${part} (${Math.round((100 * part) / whole)}%)` : String(part));
+  const time = ({ median, p95 }) => (median === null ? "No answers yet" : `${median.toFixed(1)} s for half of them, ${p95.toFixed(1)} s for 95 in 100`);
+  const facts = (title, rows) => el("section", {}, el("h2", {}, title),
+    el("dl", {}, rows.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value)))));
+
+  async function show(days) {
+    const usage = await api(`usage?days=${days}`);
+    report.replaceChildren(
+      facts("Questions", [
+        ["Asked", String(usage.questions)],
+        ["Answered", share(usage.answered, usage.questions)],
+        ["Not covered by your documents", share(usage.refused, usage.questions)],
+        ["Failed or stopped", share(usage.failed, usage.questions)],
+      ]),
+      facts("Answers", [
+        ["Time to the full answer", time(usage.answer_seconds)],
+        ["With the check against the documents", time(usage.checked_seconds)],
+        ["Shown with a warning", share(usage.warned, usage.answered)],
+        ["Couldn't be checked", share(usage.unchecked, usage.answered)],
+        ["Rated helpful", String(usage.helpful)],
+        ["Rated not helpful", String(usage.unhelpful)],
+      ]),
+      facts("Cost", [
+        ["In this period", dollars(usage.cost_usd)],
+        ["Today", `${dollars(usage.spent_today_usd)} of the daily limit of ${dollars(usage.daily_limit_usd)}`],
+      ]),
+      usage.days.length ? el("section", {}, el("h2", {}, "By day"), el("div", { className: "table" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["Day", "Asked", "Answered", "Not covered", "Failed", "Cost"].map((name) => el("th", { scope: "col" }, name)))),
+        el("tbody", {}, usage.days.map((day) => el("tr", {},
+          el("td", {}, showDay(`${day.day}T00:00`)),
+          [day.questions, day.answered, day.refused, day.failed].map((count) => el("td", {}, String(count))),
+          el("td", {}, dollars(day.cost_usd, 4)))))))) : "");
+  }
+
+  const period = el("select", {
+    onchange: async () => {
+      period.disabled = true;
+      await show(period.value).catch((error) => notify(error.message));
+      period.disabled = false;
+    },
+  }, [[7, "7 days"], [30, "30 days"], [90, "90 days"], [366, "Year"]].map(([value, label]) => el("option", { value: String(value), selected: value === 30 }, label)));
+  page.replaceChildren(el("div", { className: "stack" },
+    el("div", {}, el("h1", {}, "Usage"),
+      el("p", { className: "quiet" }, "Only totals. Nobody can read a colleague's questions here. Those in conversations that were deleted only count towards the cost. Days start at midnight UTC.")),
+    el("label", { className: "period" }, "Last", period), report));
+  await show(30);
+}
+
+// --- Finding the right page ---
+
+const PAGES = { ask: askPage, documents: documentsPage, members: membersPage, usage: usagePage };
+const ADMIN_PAGES = ["members", "usage"];
 
 function showRole() {
-  $('nav a[href="#members"]').hidden = session.get()?.role !== "admin";
+  for (const name of ADMIN_PAGES) $(`nav a[href="#${name}"]`).hidden = session.get()?.role !== "admin";
 }
 
 async function route() {
@@ -734,7 +788,7 @@ async function route() {
   showRole();
   clearTimeout(refresh);
   let name = location.hash.slice(1) in PAGES ? location.hash.slice(1) : "ask";
-  if (name === "members" && session.get().role !== "admin") name = "ask";
+  if (ADMIN_PAGES.includes(name) && session.get().role !== "admin") name = "ask";
   for (const link of document.querySelectorAll("nav a")) {
     if (link.getAttribute("href") === `#${name}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");

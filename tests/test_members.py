@@ -38,6 +38,7 @@ LEAST_ROLE = {
     "GET /v1/conversations/{conversation_id}": "viewer",
     "DELETE /v1/conversations/{conversation_id}": "viewer",
     "POST /v1/feedback": "viewer",
+    "GET /v1/usage": "admin",
 }
 ROLES = ["viewer", "editor", "admin"]
 

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from app import db, main, storage
+from app import ai, db, main, storage
 from app.config import jwt_secret
 from app.db import problem_with_database
 from app.logs import log
@@ -26,6 +26,13 @@ def log_output(api, acme):
 def test_health_checks(api):
     assert api.get("/healthz").json() == {"status": "ok"}
     assert api.get("/readyz").json() == {"status": "ready"}
+
+
+def test_the_gemini_client_is_there_before_the_first_question():
+    """Made by several first questions at once, all but one of them would lose their connection."""
+    ai.client.cache_clear()
+    with TestClient(app):
+        assert ai.client.cache_info().currsize == 1
 
 
 def test_an_old_pgvector_is_noticed(api, monkeypatch):
