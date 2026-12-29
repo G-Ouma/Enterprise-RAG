@@ -9,6 +9,8 @@
   --on-main: light-dark(#ffffff, #0f1c18);
   --tint: light-dark(#e4efeb, #24372f);
   --bad: light-dark(#a32a20, #ff9e93);
+  --warn: light-dark(#fdf3dc, #3a3018);
+  --warn-line: light-dark(#b57b12, #e0b050);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -56,6 +58,9 @@ nav a[aria-current] { font-weight: 600; }
 .source { border-left: 3px solid var(--main); padding: .1rem 0 .1rem .9rem; display: grid; gap: .3rem; justify-items: start; }
 .source .plain { padding-left: 0; }
 .source blockquote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .925rem; max-height: 18rem; overflow-y: auto; }
+.warning { background: var(--warn); border-left: 3px solid var(--warn-line); border-radius: 0 8px 8px 0; padding: .6rem .9rem; margin-top: .75rem;
+           font-size: .925rem; overflow-wrap: anywhere; }
+.warning ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 .ask { position: sticky; bottom: 0; background: var(--back); padding: .75rem 0 1rem; display: flex; gap: .75rem; align-items: end; }
 .ask textarea { flex: 1; min-width: 0; resize: vertical; min-height: 4.2rem; }
 

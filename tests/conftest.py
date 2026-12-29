@@ -2,6 +2,7 @@
 
 File storage is a small S3 server started for the tests, and Gemini is replaced by a stand-in.
 """
+import json
 import os
 import re
 import zlib
@@ -120,6 +121,9 @@ class StandInGemini:
     def __init__(self):
         self.texts, self.prompts = [], []
         self.reply = ["The answer is in the first source [1]."]
+        self.checks = []  # what the checker was asked
+        self.unsupported = []  # what it finds wrong, besides one statement that is right
+        self.answers_something = True
         self.error = None  # raised by every call
         self.error_while_writing = None  # raised after the reply
 
@@ -147,10 +151,18 @@ class StandInGemini:
             raise self.error_while_writing
 
 
+    def write_json(self, prompt, schema, system=None, usage=None, patient=True):
+        self.checks.append(prompt)
+        statements = [("It is in the source.", True), *((statement, False) for statement in self.unsupported)]
+        return json.dumps({"statements": [
+            {"statement": statement, "reason": "", "supported": supported} for statement, supported in statements
+        ], "answers_something": self.answers_something})
+
+
 @pytest.fixture
 def gemini(monkeypatch):
     stand_in = StandInGemini()
-    for name in ("embed_documents", "embed_question", "write"):
+    for name in ("embed_documents", "embed_question", "write", "write_json"):
         monkeypatch.setattr(ai, name, getattr(stand_in, name))
     question_vector.cache_clear()
     return stand_in
