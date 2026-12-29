@@ -39,11 +39,10 @@ except about the reader's own company, which our documents often don't name.
 that held at that time is the right one, even if it has been replaced since, and a newer one is no support.
 - Use nothing you know from elsewhere. If you aren't sure that the source says it, it doesn't.
 
-Then, what is left out. List only these two things, each in one short sentence that tells the reader the figure or the part \
-that is missing and the name of the file, and usually nothing:
+Then, what is left out. There are only two such things, and usually neither:
 - A source gives another figure or rule for exactly the same thing at the same time, and the answer keeps quiet about it.
 - The question asks for several things, and the answer passes over one of them without saying that it's missing.
-Further details, other products or companies, and what held at another time than the question asks about are not left out.
+Further details, other products or companies, and older versions that no longer hold are not left out.
 
 {ONLY_MATERIAL}"""
 
@@ -61,9 +60,20 @@ class Statement(BaseModel):
         return self.source_says_so and self.about_the_same
 
 
+class LeftOut(BaseModel):
+    note: str = Field(description=(
+        "One short sentence for the reader: which file gives which other figure, or which part of the question is missing"
+    ))
+    is_about: str = Field(description="Whom or what, and which time, it is about")
+    from_a_replaced_document: bool
+    needed: bool = Field(description=(
+        "True only if it is about exactly what was asked, at the time that was asked about, and the answer is silent on it"
+    ))
+
+
 class Verdict(BaseModel):
     statements: list[Statement]
-    left_out: list[str]
+    left_out: list[LeftOut]
     answers_something: bool = Field(description=(
         "False if the answer gives nothing of what was asked, and only says that the sources don't mention or cover it."
     ))
@@ -143,7 +153,7 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage], foun
         check.is_a_refusal = True
     elif verdict and verdict.statements:  # without any, nothing was compared, so it mustn't pass for checked
         check.unsupported = [statement.statement for statement in verdict.statements if not statement.supported]
-        check.left_out = verdict.left_out
+        check.left_out = [each.note for each in verdict.left_out if each.needed and not each.from_a_replaced_document]
         problems = len(check.unsupported) + len(check.left_out)
         check.groundedness = 1 - problems / (len(verdict.statements) + len(check.left_out))
     return check

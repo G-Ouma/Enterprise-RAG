@@ -188,6 +188,8 @@ def try_claims(member: Member) -> list[dict]:
         })
         result = "UNCHECKED" if doubted is None else "ok" if doubted != claim.holds else "PASSED" if doubted is False else "DOUBTED"
         print(f"{result:9} {claim.case}: {claim.question} ({check.usage.model}, {seconds} s)\n          {answer}  {check.unsupported + check.left_out or ''}", flush=True)
+        if len(results) >= 3 and all(each["doubted"] is None for each in results[-3:]):
+            raise SystemExit("Three checks in a row failed. The day's free requests are probably used up.")
         pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
     return results
 
