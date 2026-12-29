@@ -5,13 +5,21 @@ on:
   workflow_dispatch:
     inputs:
       compare:
-        description: Compare the models that can write answers (about 120 more Gemini requests)
+        description: Compare the models that can write answers (about 240 more Gemini requests)
         type: boolean
         default: false
       ragas:
         description: Also judge the answers with Ragas (about 1,100 more Gemini requests)
         type: boolean
         default: false
+      faithfulness:
+        description: Only the Ragas score for keeping to the sources (about 170 more Gemini requests)
+        type: boolean
+        default: false
+      questions:
+        description: Only these questions, such as 41 43 96
+        type: string
+        default: ""
   pull_request:
     paths:
       - .github/workflows/evaluate.yml
@@ -19,6 +27,7 @@ on:
       - app/chat.py
       - app/config.py
       - app/extract.py
+      - app/grounding.py
       - app/search.py
       - app/worker.py
       - evals/**
@@ -52,7 +61,7 @@ jobs:
       WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:only-for-this-run@localhost:5432/ekis_eval
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # On a pull request, only the search is scored, to keep the cost down.
-      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1}', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '') }}
+      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3}', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '') }}
     steps:
       - name: Look for the key
         id: key

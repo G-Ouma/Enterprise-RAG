@@ -261,16 +261,30 @@ async function ask(question, answer, article) {
   let citations = [];
   for await (const [name, data] of streamed(await request("chat", { method: "POST", body: { question, filters: chosenFilters() } }))) {
     if (name === "token") answer.textContent = written += data.text;
-    if (name === "citations") ({ citations } = data);
+    if (name === "citations") {
+      ({ citations } = data);
+      if (citations.length) answer.append(el("div", { className: "quiet small" }, "Checking this against the documents…"));
+    }
     if (name === "error") throw new Error(data.message);
     if (name === "done") {
       const sources = el("div", { className: "sources" });
       answer.replaceChildren(...withMarkers(data.answer, citations, sources));
-      article.append(sources);
+      article.append(sources, showCheck(data));
       return;
     }
   }
   throw new Error("The answer was cut off. Try again.");
+}
+
+// Every answer is compared with the passages it cites, after it has been written.
+function showCheck({ status, groundedness, unsupported }) {
+  if (status !== "answered") return "";
+  if (groundedness === null) return el("p", { className: "quiet small" }, "This answer couldn't be checked against the documents just now.");
+  if (!unsupported.length) return "";
+  return el("div", { className: "warning", role: "note" },
+    el("strong", {}, "Check this before you rely on it"),
+    el("p", {}, "The passages behind this answer don't clearly say:"),
+    el("ul", {}, unsupported.map((statement) => el("li", {}, statement))));
 }
 
 function withMarkers(text, citations, sources) {

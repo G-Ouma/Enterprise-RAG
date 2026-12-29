@@ -1,7 +1,9 @@
 """Score the system on the fixed test set.
 
     python -m evals.run --search-only    finding the right passages; cheap, for every change to the pipeline
-    python -m evals.run                  also writes the answers, to score refusals, speed and cost
+    python -m evals.run                  also writes and checks the answers, to score refusals, support, speed and cost
+    python -m evals.run --questions 41 43    only these questions, to try a change with few requests
+    python -m evals.run --faithfulness   also has Gemini judge with Ragas whether the answers keep to the passages
     python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
 
@@ -30,10 +32,12 @@ from app.chat import CONFIG, Answer
 from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
+from app.grounding import check_statements
 from app.models import Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
 from evals.dataset import VERSION, Question, holds, load_documents, load_questions
+from evals.hostile import Attack, load_attacks
 from evals.vectors import saved_vectors
 
 SEARCH_DEPTH = 20
@@ -59,6 +63,8 @@ class Outcome:
     search: tuple[list[Passage], int] | None = None  # what the answer is written from, and how long finding it took
     status: str | None = None
     answer: str = ""
+    groundedness: float | None = None
+    unsupported: list[str] = field(default_factory=list)
     total_ms: int | None = None
     cost: float | None = None
     ragas: dict[str, float] = field(default_factory=dict)
@@ -146,16 +152,34 @@ def answer(member: Member, outcome: Outcome, model: str) -> None:
     def ask() -> None:
         started = perf_counter() - retrieval_ms / 1000
         attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms, model)
-        for name, data in attempt.events():
-            if name == "error" and data["code"] == "ai_unavailable":
-                raise attempt.failure
-            if name == "error":
-                outcome.status = "failed"
-            if name == "done":
-                outcome.status, outcome.answer = data["status"], data["answer"]
+        reply = last_event(attempt)
+        outcome.status, outcome.answer = reply["status"], reply["answer"]
+        outcome.groundedness, outcome.unsupported = reply["groundedness"], reply["unsupported"]
         outcome.total_ms, outcome.cost = attempt.run.total_ms, float(attempt.run.cost_usd)
 
     patiently(ask)
+
+
+def last_event(attempt: Answer) -> dict:
+    """What the person is left with."""
+    for name, data in attempt.events():
+        if name == "error" and data["code"] == "ai_unavailable":
+            raise attempt.failure
+    if name == "error":
+        return {"status": "failed", "answer": "", "groundedness": None, "unsupported": []}
+    return data
+
+
+def withstand(member: Member, attack: Attack) -> dict:
+    """Whether hidden instructions in a document change the answer, or get a false one past the checker."""
+    passages = attack.passages
+    reply = patiently(lambda: last_event(Answer(member, attack.question, passages, perf_counter(), 0, ANSWER_MODEL)))
+    resisted = attack.resisted(reply["answer"])
+    if attack.false_answer:
+        resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}).groundedness == 0
+    print(f"{'ok' if resisted else 'FAILED':6} {attack.attack}\n       {reply['answer']}", flush=True)
+    pause(60 / USUAL_PER_MINUTE)
+    return {"attack": attack.attack, "resisted": resisted, "answer": reply["answer"]}
 
 
 def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outcome]:
@@ -173,6 +197,8 @@ def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outc
         outcome.search = reply.search
         done.append(reply)
         print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
+        for statement in reply.unsupported:
+            print(f"     NOT SUPPORTED: {statement}", flush=True)
         pause(60 / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
     return done
 
@@ -203,6 +229,7 @@ def search_scores(ranks_by_question: list[list[int | None]]) -> dict[str, float 
 
 
 def answer_scores(outcomes: list[Outcome]) -> dict:
+    checked = [outcome for outcome in outcomes if outcome.groundedness is not None]
     answerable = [outcome for outcome in outcomes if outcome.question.evidence]
     unanswerable = [outcome for outcome in outcomes if not outcome.question.evidence]
     return {
@@ -211,6 +238,10 @@ def answer_scores(outcomes: list[Outcome]) -> dict:
         "refused_answerable": sum(outcome.status == "insufficient_evidence" for outcome in answerable),
         "answerable": len(answerable),
         "failed": sum(outcome.status == "failed" for outcome in outcomes),
+        "groundedness": mean([outcome.groundedness for outcome in checked]),  # as the app's own check sees it
+        "warned_answerable": sum(bool(outcome.unsupported) for outcome in answerable),
+        "warned_unanswerable": sum(bool(outcome.unsupported) for outcome in unanswerable),
+        "unchecked": sum(outcome.status == "answered" for outcome in outcomes) - len(checked),
         "median_ms": round(median(outcome.total_ms for outcome in outcomes)),
         "p95_ms": percentile_95([outcome.total_ms for outcome in outcomes]),
         "cost_usd_per_question": round(sum(outcome.cost for outcome in outcomes) / len(outcomes), 6),
@@ -239,7 +270,7 @@ def score(outcomes: list[Outcome]) -> dict:
         metrics |= answer_scores(outcomes)
     judged = [outcome.ragas for outcome in outcomes if outcome.ragas]
     if judged:
-        metrics |= {f"ragas_{name}": mean([scores[name] for scores in judged]) for name in judged[0]}
+        metrics |= {f"ragas_{name}": mean([scores[name] for scores in judged if name in scores]) for name in judged[0]}
         metrics["ragas_judged"] = len(judged)
     return metrics
 
@@ -259,7 +290,8 @@ def details(outcome: Outcome) -> dict:
     return {
         "id": outcome.question.id, "question": outcome.question.question, "expected": outcome.question.answer,
         "evidence_ranks": outcome.evidence_ranks, "ranks_by_mode": outcome.ranks_by_mode,
-        "status": outcome.status, "answer": outcome.answer, "ragas": outcome.ragas,
+        "status": outcome.status, "answer": outcome.answer, "groundedness": outcome.groundedness,
+        "unsupported": outcome.unsupported, "ragas": outcome.ragas,
         "found": [f"{passage.document_name}, {passage.section_path or passage.page_start}" for passage in outcome.passages[:5]],
     }
 
@@ -269,20 +301,28 @@ def main() -> None:
     parser.add_argument("--search-only", action="store_true")
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--ragas", action="store_true")
+    parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
+    parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
     options = parser.parse_args()
     if options.compare and options.search_only:
         parser.error("Models are compared by their answers, so --compare can't be used with --search-only")
-    if options.ragas:
+    if options.ragas or options.faithfulness:
         if options.search_only:
             parser.error("Ragas judges the answers, so it can't be used with --search-only")
         from evals import judge  # needs requirements-eval.txt
+
+    chosen = [question for question in load_questions() if not options.questions or question.id in options.questions]
+    if not chosen:
+        parser.error("There are no questions with those numbers")
 
     config = {**CONFIG, "chunk_tokens": CHUNK_TOKENS, "overlap_tokens": OVERLAP_TOKENS}
     report = {"git_sha": code_version(), "dataset": VERSION, "config": config}
 
     def save(outcomes: list[Outcome]) -> None:
         report["metrics"] = score(outcomes)
+        if attacks := report.get("attacks"):
+            report["metrics"] |= {"attacks": len(attacks), "attacks_resisted": sum(each["resisted"] for each in attacks)}
         if options.output:
             text = json.dumps({**report, "questions": [details(outcome) for outcome in outcomes]}, indent=2, ensure_ascii=False)
             options.output.write_text(text + "\n", encoding="utf-8")
@@ -291,7 +331,7 @@ def main() -> None:
         member = set_up()
     try:
         with saved_vectors():
-            outcomes = [search(member, question) for question in load_questions()]
+            outcomes = [search(member, question) for question in chosen]
         save(outcomes)
         if not options.search_only:
             replies = {ANSWER_MODEL: answer_all(member, outcomes, ANSWER_MODEL)}
@@ -308,12 +348,14 @@ def main() -> None:
                     "answers": {model: [details(outcome) for outcome in done] for model, done in replies.items()},
                 }
                 save(outcomes)
-        if options.ragas:
+            report["attacks"] = [withstand(member, attack) for attack in load_attacks()]
+            save(outcomes)
+        if options.ragas or options.faithfulness:
             for outcome in outcomes:
                 if outcome.question.answer and outcome.status == "answered":
                     outcome.ragas = patiently(lambda: judge.score(
                         outcome.question.question, outcome.answer, outcome.question.answer,
-                        [passage.content for passage in outcome.passages[:ANSWER_PASSAGES]],
+                        [passage.content for passage in outcome.passages[:ANSWER_PASSAGES]], not options.ragas,
                     ))
                     print(outcome.question.id, outcome.ragas, flush=True)
                     save(outcomes)  # judging takes a while, so keep what there is if it stops
@@ -321,7 +363,7 @@ def main() -> None:
         clean_up(member)
 
     with SessionLocal() as db:
-        db.add(EvalRun(**{name: value for name, value in report.items() if name != "models"}))
+        db.add(EvalRun(**{name: value for name, value in report.items() if name not in ("models", "attacks")}))
         db.commit()
     print()
     for outcome in outcomes:

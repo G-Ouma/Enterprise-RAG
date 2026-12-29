@@ -11,7 +11,8 @@ from google import genai
 from google.genai import errors, types
 
 from app.config import (
-    ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, SILENCE_SECONDS, required,
+    ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, CHECK_SECONDS, EMBEDDING_MODEL, EMBEDDING_SIZE, SILENCE_SECONDS,
+    required,
 )
 from app.logs import log
 
@@ -125,11 +126,7 @@ def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Itera
             model=usage.model, contents=prompt,
             config=types.GenerateContentConfig(system_instruction=system, http_options=options),
         ):
-            if counts := part.usage_metadata:  # each part carries the totals so far
-                usage.input_tokens = counts.prompt_token_count or usage.input_tokens
-                usage.output_tokens = (
-                    (counts.candidates_token_count or 0) + (counts.thoughts_token_count or 0) or usage.output_tokens
-                )
+            count(usage, part.usage_metadata)  # each part carries the totals so far
             if part.candidates:
                 finished = part.candidates[0].finish_reason or finished
             if part.text:
@@ -141,13 +138,31 @@ def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Itera
         raise AIRefused(f"The reply ended early: {finished.value if finished else 'no reason given'}")
 
 
-def write_json(prompt: str, schema: dict) -> str:
-    """A reply in the given shape, for the evaluation's judge."""
+def write_json(
+    prompt: str, schema: dict, system: str | None = None, usage: Usage | None = None, patient: bool = True
+) -> str:
+    """A reply in the given shape. When not patient, it gives up after one refusal or CHECK_SECONDS."""
+    usage = usage or Usage()
+    options = None if patient else types.HttpOptions(
+        timeout=CHECK_SECONDS * 1000, retry_options=types.HttpRetryOptions(attempts=1),
+    )
     try:
         response = client().models.generate_content(
-            model=ANSWER_MODEL, contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", response_json_schema=schema),
+            model=usage.model, contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=system, response_mime_type="application/json", response_json_schema=schema,
+                http_options=options,
+            ),
         )
     except Exception as error:
         raise translated(error) from error
+    count(usage, response.usage_metadata)
     return response.text or ""
+
+
+def count(usage: Usage, counts: types.GenerateContentResponseUsageMetadata | None) -> None:
+    if counts:
+        usage.input_tokens = counts.prompt_token_count or usage.input_tokens
+        usage.output_tokens = (
+            (counts.candidates_token_count or 0) + (counts.thoughts_token_count or 0) or usage.output_tokens
+        )

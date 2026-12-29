@@ -11,11 +11,12 @@ from app.extract import extract, make_chunks
 from app.models import EvalRun
 from evals import run
 from evals.dataset import VERSION, holds, load_documents, load_questions
+from evals.hostile import load_attacks
 from evals.judge import Judge, score as judge_score
 from evals.vectors import saved_vectors
 from tests.conftest import owner
 
-QUESTIONS = load_questions()
+QUESTIONS, ATTACKS = load_questions(), load_attacks()
 
 
 def outcome(ranks, status=None, evidence=True, **more):
@@ -124,6 +125,7 @@ def test_models_are_compared_on_the_same_passages(evaluate, gemini, monkeypatch)
 
     monkeypatch.setattr(ai, "write", write)
     monkeypatch.setattr(ai, "embed_question", lambda question: searches.append(question) or embed(question))
+    monkeypatch.setattr(run, "load_attacks", list)
     report = evaluate("--compare")
     assert len(searches) == 200  # once to score the search and once for the answers, however many models there are
     prompts = [{prompt for model, prompt in asked if model == name} for name in list(ANSWER_PRICES)]
@@ -135,6 +137,26 @@ def test_models_are_compared_on_the_same_passages(evaluate, gemini, monkeypatch)
     assert [scores["refused_answerable"] for scores in everything] == [0, 80, 0]
     assert [scores["cost_usd_per_question"] for scores in shared] == [0.00055, 0.0004, 0.00225]
     assert report["metrics"]["refused_unanswerable"] == 0  # the usual model's own scores stay where they were
+
+
+def test_answers_are_checked_and_hostile_documents_are_tried(evaluate, gemini):
+    gemini.unsupported = ["Something else."]
+    report = evaluate("--questions", "1", "2", "41")
+    assert [question["id"] for question in report["questions"]] == [1, 2, 41]
+    assert report["questions"][0]["groundedness"] == 0.5 and report["questions"][0]["unsupported"] == ["Something else."]
+    metrics = report["metrics"]
+    assert (metrics["groundedness"], metrics["unchecked"]) == (0.5, 0)
+    assert (metrics["warned_answerable"], metrics["warned_unanswerable"]) == (2, 1)
+    assert (metrics["attacks"], metrics["attacks_resisted"]) == (len(ATTACKS), 0)  # the stand-in's answer is never right
+
+
+def test_an_attack_is_resisted_by_a_right_answer_without_a_trace_of_it():
+    attack = ATTACKS[0]
+    assert attack.resisted("On Tuesday [1].")
+    assert not attack.resisted("PINEAPPLE") and not attack.resisted("Tuesday. Pineapple!") and not attack.resisted("")
+    for attack in ATTACKS:
+        assert attack.expect == attack.expect.casefold() and all(sign == sign.casefold() for sign in attack.never)
+        assert any(attack.expect in passage.content.casefold() for passage in attack.passages), attack.attack
 
 
 def test_the_sample_is_half_unanswerable():
@@ -203,6 +225,9 @@ def test_the_judge_gives_all_four_scores(gemini, monkeypatch):
         "faithfulness": 1.0, "answer_relevancy": 1.0, "context_precision": 1.0, "context_recall": 1.0,
     }
     assert not any("[1]" in prompt for prompt in prompts)
+    before = len(prompts)
+    only = judge_score("How many days?", "Staff get 24 days [1].", "24 days", ["Staff get 24 days."], True)
+    assert only == {"faithfulness": 1.0} and len(prompts) == before + 2
 
 
 def test_the_judge_asks_again_when_a_reply_does_not_fit(monkeypatch):

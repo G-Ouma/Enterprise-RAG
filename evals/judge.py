@@ -1,6 +1,7 @@
 """The four Ragas scores, with Gemini as the judge. A model's opinion, so check a sample of them by hand."""
 import asyncio
 import re
+from math import isnan
 
 from pydantic import BaseModel, ValidationError
 from ragas.embeddings.base import BaseRagasEmbedding
@@ -29,17 +30,21 @@ class Embeddings(BaseRagasEmbedding):
         return self.embed_text(text)
 
 
-def score(question: str, answer: str, reference: str, passages: list[str]) -> dict[str, float]:
+def score(
+    question: str, answer: str, reference: str, passages: list[str], only_faithfulness: bool = False
+) -> dict[str, float]:
     judge = Judge()
     answer = re.sub(r"\s*\[\d+\]", "", answer)  # the source numbers mean nothing to the judge
 
-    async def all_four() -> dict[str, float]:
-        results = {
-            "faithfulness": await Faithfulness(llm=judge).ascore(question, answer, passages),
-            "answer_relevancy": await AnswerRelevancy(llm=judge, embeddings=Embeddings()).ascore(question, answer),
-            "context_precision": await ContextPrecision(llm=judge).ascore(question, reference, passages),
-            "context_recall": await ContextRecall(llm=judge).ascore(question, passages, reference),
-        }
-        return {name: round(float(result.value), 3) for name, result in results.items()}
+    async def ask() -> dict[str, float]:
+        results = {"faithfulness": await Faithfulness(llm=judge).ascore(question, answer, passages)}
+        if not only_faithfulness:
+            results |= {
+                "answer_relevancy": await AnswerRelevancy(llm=judge, embeddings=Embeddings()).ascore(question, answer),
+                "context_precision": await ContextPrecision(llm=judge).ascore(question, reference, passages),
+                "context_recall": await ContextRecall(llm=judge).ascore(question, passages, reference),
+            }
+        scores = {name: float(result.value) for name, result in results.items()}
+        return {name: round(value, 3) for name, value in scores.items() if not isnan(value)}  # nothing to judge
 
-    return asyncio.run(all_four())
+    return asyncio.run(ask())
