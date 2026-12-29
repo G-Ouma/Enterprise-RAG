@@ -301,7 +301,7 @@ class QueryRun(Base):
     retrieval_ms: Mapped[int | None]
     rerank_ms: Mapped[int | None]
     generation_ms: Mapped[int | None]
-    check_ms: Mapped[int | None]  # comparing the answer with its sources, once it was on the screen
+    check_ms: Mapped[int | None]  # comparing the answer with its sources, once it was written
     total_ms: Mapped[int | None]
     input_tokens: Mapped[int | None]
     output_tokens: Mapped[int | None]

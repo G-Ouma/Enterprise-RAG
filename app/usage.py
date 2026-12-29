@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
-from sqlalchemy import Date, Integer, cast, func, select
+from sqlalchemy import Date, Integer, case, cast, func, select
 
 from app.auth import Admin, OrganisationDb
 from app.config import daily_budget
@@ -66,7 +66,10 @@ def get_usage(member: Admin, db: OrganisationDb, days: Annotated[int, Query(ge=1
     asked = (
         select(
             day.label("day"), Message.answer_status.label("status"), QueryRun.groundedness, QueryRun.total_ms,
-            (QueryRun.total_ms - func.coalesce(QueryRun.check_ms, 0)).label("answer_ms"),
+            case(  # someone who waits for the check sees the answer only after it
+                (QueryRun.config["wait_for_check"].as_boolean(), QueryRun.total_ms),
+                else_=QueryRun.total_ms - func.coalesce(QueryRun.check_ms, 0),
+            ).label("answer_ms"),
         )
         .join(Message, Message.id == QueryRun.message_id)  # leaves out searches, which have no answer
         .where(
