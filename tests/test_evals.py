@@ -1,6 +1,7 @@
 import json
 import re
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -234,8 +235,8 @@ def test_answers_of_an_earlier_run_are_judged_without_new_ones(evaluate, gemini,
     report = evaluate("--questions", "6", "--faithfulness", "--answers", str(earlier))
     assert gemini.prompts == [] and report["metrics"]["ragas_faithfulness"] == 0.5
     assert "refused_answerable" not in report["metrics"] and "attacks" not in report["metrics"]
-    [(_, answer, _, passages, only_faithfulness)] = judged
-    assert answer == first["questions"][0]["answer"] and only_faithfulness
+    [(_, answer, _, passages, only_faithfulness, gemma)] = judged
+    assert answer == first["questions"][0]["answer"] and only_faithfulness and not gemma
     assert all(re.match(r".+\.(pdf|docx), .+\n", passage) for passage in passages)  # each says where it's from
     earlier.write_text(json.dumps(first | {"dataset": "another"}), encoding="utf-8")
     with pytest.raises(SystemExit):
@@ -294,3 +295,27 @@ def test_the_judge_asks_again_when_a_reply_does_not_fit(monkeypatch):
     replies = iter(["not json", '{"verdict": 1}'])
     monkeypatch.setattr(ai, "write_json", lambda prompt, schema, usage: next(replies))
     assert Judge().generate("?", Verdict).verdict == 1
+
+
+def test_gemma_judges_without_a_schema_and_waits_for_each_request(monkeypatch):
+    from google.genai import errors
+    from pydantic import BaseModel
+
+    from evals import judge
+
+    class Verdict(BaseModel):
+        verdict: int
+
+    busy = errors.APIError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+    replies, waits, asked = [busy, "```json\n{\"verdict\": 1}\n```"], [], []
+
+    def generate_content(model, contents, config):
+        asked.append((model, config.response_json_schema))
+        if isinstance(reply := replies.pop(0), Exception):
+            raise reply
+        return SimpleNamespace(text=reply)
+
+    monkeypatch.setattr(ai, "client", lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    monkeypatch.setattr(judge, "sleep", waits.append)
+    assert Judge(judge.ask_gemma).generate("?", Verdict).verdict == 1
+    assert asked == [("gemma-4-31b-it", None)] * 2 and waits == [20]

@@ -144,6 +144,7 @@ class StandInGemini:
         self.reply = ["The answer is in the first source [1]."]
         self.checks = []  # what the checker was asked
         self.unsupported = []  # what it finds wrong, besides one statement that is right
+        self.left_out = []
         self.answers_something = True
         self.conversations = []  # what a follow-up question was written out from
         self.full_question = "When is the rent for the office due?"
@@ -181,8 +182,9 @@ class StandInGemini:
         self.checks.append(prompt)
         statements = [("It is in the source.", True), *((statement, False) for statement in self.unsupported)]
         return json.dumps({"statements": [
-            {"statement": statement, "reason": "", "supported": supported} for statement, supported in statements
-        ], "answers_something": self.answers_something})
+            {"statement": statement, "source_words": "", "statement_is_about": "", "source_is_about": "", "supported": supported}
+            for statement, supported in statements
+        ], "left_out": self.left_out, "answers_something": self.answers_something})
 
 
 @pytest.fixture

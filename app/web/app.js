@@ -415,12 +415,17 @@ async function ask(question, answer, article) {
 }
 
 // Fills in the answer with its label above it, and returns what comes under it.
-function showAnswer(answer, { id, answer: text, status, citations, groundedness, unsupported, rating }) {
+function showAnswer(answer, { id, answer: text, status, citations, groundedness, unsupported = [], left_out = [], rating }) {
   const sources = el("div", { className: "sources" });
   $(".label", answer.parentElement)?.remove();
   if (status === "answered") answer.before(showCheck(groundedness));
   answer.replaceChildren(...withMarkers(text, citations, sources));
-  return [sources, unsupported?.length ? showUnsupported(unsupported) : "", rate(id, rating)];
+  return [
+    sources,
+    unsupported.length ? showProblems("The passages behind this answer don't clearly say:", unsupported) : "",
+    left_out.length ? showProblems("This answer leaves something out:", left_out) : "",
+    rate(id, rating),
+  ];
 }
 
 function showUnderstood(question) {
@@ -480,7 +485,7 @@ function rate(message_id, rating) {
 // Every answer is compared with the passages it cites, after it has been written. The label above it says how that went.
 function showCheck(groundedness) {
   if (groundedness === null) return showLabel("unchecked", "Not checked", "It wasn't compared with your documents. Read the passages before you rely on it.");
-  if (groundedness < 1) return showLabel("doubtful", "Check this first", "The passages don't clearly say all of it.");
+  if (groundedness < 1) return showLabel("doubtful", "Check this first", "Something in it isn't clearly backed up, or is missing.");
   return showLabel("checked", "Checked", "An automatic check found all of it in the passages.");
 }
 
@@ -488,10 +493,9 @@ function showLabel(kind, state, meaning) {
   return el("p", { className: `label ${kind}`, role: "status" }, el("strong", {}, state), " ", meaning);
 }
 
-function showUnsupported(statements) {
+function showProblems(heading, problems) {
   return el("div", { className: "warning", role: "note" },
-    el("p", {}, "The passages behind this answer don't clearly say:"),
-    el("ul", {}, statements.map((statement) => el("li", {}, statement))));
+    el("p", {}, heading), el("ul", {}, problems.map((problem) => el("li", {}, problem))));
 }
 
 function withMarkers(text, citations, sources) {

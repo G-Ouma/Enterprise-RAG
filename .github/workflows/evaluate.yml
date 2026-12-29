@@ -16,6 +16,10 @@ on:
         description: Only the Ragas score for keeping to the sources (about 170 more Gemini requests)
         type: boolean
         default: false
+      gemma:
+        description: Let Gemma do the judging, which has a larger free limit but takes over an hour for all four scores
+        type: boolean
+        default: false
       follow_ups:
         description: Only score the search for follow-up questions (about 60 Gemini requests)
         type: boolean
@@ -83,7 +87,7 @@ jobs:
       WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:only-for-this-run@localhost:5432/ekis_eval
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # On a pull request, only the search is scored, to keep the cost down.
-      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3} {4} {5} {6} {7}', inputs.follow_ups && '--follow-ups' || '', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '', inputs.answers_from && '--answers earlier/results.json' || '', inputs.hard && '--hard' || '', inputs.claims && '--claims' || '') }}
+      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3} {4} {5} {6} {7} {8}', inputs.follow_ups && '--follow-ups' || '', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '', inputs.answers_from && '--answers earlier/results.json' || '', inputs.hard && '--hard' || '', inputs.claims && '--claims' || '', inputs.gemma && '--gemma' || '') }}
     steps:
       - name: Look for the key
         id: key

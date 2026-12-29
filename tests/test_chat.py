@@ -211,6 +211,7 @@ def test_the_stream_sends_pieces_then_the_checked_answer(api, acme, lease, gemin
     assert [citation["marker"] for citation in events[3][1]["citations"]] == [1]
     assert events[4][1] == {  # there is no source 9
         "status": "answered", "answer": "On the fifth [1].", "groundedness": 1.0, "unsupported": [],
+        "left_out": [],
     }
 
 
@@ -247,10 +248,18 @@ def test_statements_the_sources_do_not_support_are_named(api, acme, lease, gemin
     assert (reply["status"], reply["groundedness"]) == ("answered", 0.5)
     assert reply["unsupported"] == ["Late payment costs 5 percent."]
     [asked] = gemini.checks
-    assert "The rent is due on the fifth." in asked and "Pets" not in asked  # only the passages it cites
+    cited, others = asked.split("<other_source", 1)  # it also sees what was found and not cited
+    assert "The rent is due on the fifth." in cited and "Pets" not in cited and "Pets need permission." in others
     assert "<answer>On the fifth [1]. Late payment costs 5 percent [1].</answer>" in asked
     [run] = rows(acme, QueryRun)
     assert run.groundedness == 0.5 and run.config["check_model"] == "gemini-3.5-flash-lite"
+
+
+def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
+    gemini.reply = ["On the fifth [1]."]
+    gemini.left_out = ["The other lease says the ninth."]
+    reply = acme.ask(api, "When is the rent due?").json()
+    assert (reply["groundedness"], reply["unsupported"], reply["left_out"]) == (0.5, [], ["The other lease says the ninth."])
 
 
 def test_a_refusal_needs_no_check(api, acme, lease, gemini):
@@ -282,13 +291,15 @@ def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the
 
     monkeypatch.setattr(ai, "write_json", write_json)
     replies[:] = [ai.AIUnavailable(), json.dumps({
-        "statements": [{"statement": "On the fifth.", "reason": "", "supported": True}], "answers_something": True,
+        "statements": [{
+            "statement": "On the fifth.", "source_words": "", "statement_is_about": "", "source_is_about": "", "supported": True,
+        }], "left_out": [], "answers_something": True,
     })]
     assert acme.ask(api, "When?").json()["groundedness"] == 1.0
     assert asked == [("gemini-3.5-flash-lite", False), ("gemini-3.1-flash-lite", False)]
     [run] = rows(acme, QueryRun)
     assert (run.input_tokens, float(run.cost_usd), run.config["check_model"]) == (2000, 0.00095, "gemini-3.1-flash-lite")
-    nothing_compared = '{"statements": [], "answers_something": true}'
+    nothing_compared = '{"statements": [], "left_out": [], "answers_something": true}'
     for replies[:] in (["not json", RuntimeError()], [nothing_compared]):
         reply = acme.ask(api, "When?").json()
         assert (reply["status"], reply["groundedness"], reply["unsupported"]) == ("answered", None, [])

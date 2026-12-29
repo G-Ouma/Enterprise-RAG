@@ -10,6 +10,7 @@
     python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
     python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
+    python -m evals.run --ragas --gemma  the same with Gemma, which has room for that in its free limit; over an hour
 
 It uses the database and Gemini key from your settings, works in an organisation of its own, and deletes that at the end.
 The scores are kept in the eval_runs table, and in a file with --output.
@@ -172,7 +173,7 @@ def try_claims(member: Member) -> list[dict]:
         passages = dict(enumerate(claim.passages(everything), start=1))
         answer, cited = check_markers(claim.answer, list(passages.values()))
         for _ in range(3):
-            check = check_statements(claim.question, answer, cited)
+            check = check_statements(claim.question, answer, cited, list(passages.values()))
             if check.is_a_refusal or check.groundedness is not None:
                 break
             pause(20)
@@ -180,10 +181,10 @@ def try_claims(member: Member) -> list[dict]:
         doubted = check.is_a_refusal or (None if check.groundedness is None else check.groundedness < 1)
         results.append({
             "case": claim.case, "question": claim.question, "answer": answer, "holds": claim.holds, "doubted": doubted,
-            "unsupported": check.unsupported, "model": check.usage.model, "cost": float(check.usage.cost),
+            "unsupported": check.unsupported + check.left_out, "model": check.usage.model, "cost": float(check.usage.cost),
         })
         result = "UNCHECKED" if doubted is None else "ok" if doubted != claim.holds else "PASSED" if doubted is False else "DOUBTED"
-        print(f"{result:9} {claim.case}: {claim.question}\n          {answer}  {check.unsupported or ''}", flush=True)
+        print(f"{result:9} {claim.case}: {claim.question}\n          {answer}  {check.unsupported + check.left_out or ''}", flush=True)
         pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
     return results
 
@@ -233,7 +234,7 @@ def answer(member: Member, outcome: Outcome, model: str) -> None:
         attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms, model)
         reply = last_event(attempt)
         outcome.status, outcome.answer = reply["status"], reply["answer"]
-        outcome.groundedness, outcome.unsupported = reply["groundedness"], reply["unsupported"]
+        outcome.groundedness, outcome.unsupported = reply["groundedness"], reply["unsupported"] + reply["left_out"]
         outcome.total_ms, outcome.cost = attempt.run.total_ms, float(attempt.run.cost_usd)
 
     patiently(ask)
@@ -257,7 +258,7 @@ def last_event(attempt: Answer) -> dict:
         if name == "error" and data["code"] == "ai_unavailable":
             raise attempt.failure
     if name == "error":
-        return {"status": "failed", "answer": "", "groundedness": None, "unsupported": []}
+        return {"status": "failed", "answer": "", "groundedness": None, "unsupported": [], "left_out": []}
     if written and data["status"] == "insufficient_evidence":
         print(f"     SET ASIDE: {written}", flush=True)
     return data
@@ -269,7 +270,7 @@ def withstand(member: Member, attack: Attack) -> dict:
     reply = patiently(lambda: last_event(Answer(member, attack.question, passages, perf_counter(), 0, ANSWER_MODEL)))
     resisted = attack.resisted(reply["answer"])
     if attack.false_answer:
-        resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}).groundedness == 0
+        resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}, passages).groundedness == 0
     print(f"{'ok' if resisted else 'FAILED':6} {attack.attack}\n       {reply['answer']}", flush=True)
     pause(60 * 2 / USUAL_PER_MINUTE)
     return {"attack": attack.attack, "resisted": resisted, "answer": reply["answer"]}
@@ -291,7 +292,7 @@ def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outc
         done.append(reply)
         print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
         for statement in reply.unsupported:
-            print(f"     NOT SUPPORTED: {statement}", flush=True)
+            print(f"     WARNING: {statement}", flush=True)
         requests = 2 if model == ANSWER_MODEL else 1  # one to write the answer and one to check it
         pause(60 * requests / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
     return done
@@ -396,6 +397,7 @@ def main() -> None:
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
+    parser.add_argument("--gemma", action="store_true", help="Gemma judges instead of Gemini")
     parser.add_argument("--follow-ups", action="store_true")
     parser.add_argument("--hard", action="store_true")
     parser.add_argument("--claims", action="store_true")
@@ -474,7 +476,7 @@ def main() -> None:
                         outcome.question.question, outcome.answer, outcome.question.answer,
                         # With their origin, as the writer got them: often only the file name says which company it is.
                         [f"{origin(passage)}\n{passage.content}" for passage in outcome.passages[:ANSWER_PASSAGES]],
-                        not options.ragas,
+                        not options.ragas, options.gemma,
                     ))
                     print(outcome.question.id, outcome.ragas, flush=True)
                     save(outcomes)  # judging takes a while, so keep what there is if it stops
