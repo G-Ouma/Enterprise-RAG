@@ -41,6 +41,7 @@ from app.config import EMBEDDING_SIZE  # noqa: E402
 from app.db import organisation_session  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base, Document  # noqa: E402
+from app.search import question_vector  # noqa: E402
 
 PASSWORD = "correct horse battery"
 owner = create_engine(OWNER)
@@ -138,7 +139,7 @@ class StandInGemini:
     def embed_question(self, question):
         return self.embed_documents([question], "")[0]
 
-    def write(self, system, prompt, usage):
+    def write(self, system, prompt, usage, patient=True):
         self.prompts.append(prompt)
         usage.input_tokens, usage.output_tokens = 1000, 100
         yield from self.reply
@@ -151,6 +152,7 @@ def gemini(monkeypatch):
     stand_in = StandInGemini()
     for name in ("embed_documents", "embed_question", "write"):
         monkeypatch.setattr(ai, name, getattr(stand_in, name))
+    question_vector.cache_clear()
     return stand_in
 
 

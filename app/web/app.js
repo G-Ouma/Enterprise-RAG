@@ -107,6 +107,7 @@ async function* streamed(response) {
 function showWelcome(isNew = false) {
   clearTimeout(refresh);
   talk.replaceChildren(); // the next person to sign in may be someone else
+  forgetChoices();
   $("#app").hidden = true;
   const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
   $("#welcome").replaceChildren(el("form", {
@@ -131,7 +132,92 @@ function showWelcome(isNew = false) {
 
 const talk = el("div", { className: "talk" }); // kept while you visit the Documents page
 
+// The choice of documents also stays while you visit the Documents page.
+const chosen = { document_ids: new Set(), tags: new Set(), date_from: "", date_to: "" };
+
+function chosenFilters() {
+  const { document_ids, tags, date_from, date_to } = chosen;
+  return { document_ids: [...document_ids], tags: [...tags], date_from: date_from || null, date_to: date_to || null };
+}
+
+function forgetChoices() {
+  chosen.document_ids.clear();
+  chosen.tags.clear();
+  chosen.date_from = chosen.date_to = "";
+}
+
+function describeChoices(names) {
+  const day = (value) => new Date(`${value}T00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
+  const limits = [
+    chosen.tags.size && `tagged ${[...chosen.tags].join(" or ")}`,
+    chosen.date_from && `dated from ${day(chosen.date_from)}`,
+    chosen.date_to && `dated up to ${day(chosen.date_to)}`,
+  ].filter(Boolean);
+  if (!chosen.document_ids.size && !limits.length) return "";
+  return [[...chosen.document_ids].map((id) => names.get(id)).join(", ") || "documents", ...limits].join(" ");
+}
+
+// The box where you choose what to search. It fills itself in once the list of documents has loaded.
+function chooser() {
+  const names = new Map();
+  const summary = el("summary");
+  const body = el("div", { className: "stack" }, el("p", { className: "quiet small" }, "Loading your documents…"));
+  const box = el("details", { className: "chooser" }, summary, body);
+  const showSummary = () => (summary.textContent = `Searching ${describeChoices(names) || "all documents"}`);
+
+  const tick = (label, set, value) => el("label", { className: "tick" }, el("input", {
+    type: "checkbox", checked: set.has(value),
+    onchange: (event) => {
+      if (event.target.checked) set.add(value);
+      else set.delete(value);
+      showSummary();
+    },
+  }), label);
+  const day = (label, name) => el("label", {}, label, el("input", {
+    type: "date", value: chosen[name],
+    onchange: (event) => {
+      chosen[name] = event.target.value;
+      showSummary();
+    },
+  }));
+
+  function fill(documents, more) {
+    names.clear();
+    for (const { id, filename } of documents) names.set(id, filename);
+    const tags = [...new Set(documents.flatMap((document) => document.tags))].sort();
+    // What was chosen may have been deleted since.
+    for (const id of chosen.document_ids) if (!names.has(id)) chosen.document_ids.delete(id);
+    for (const tag of chosen.tags) if (!tags.includes(tag)) chosen.tags.delete(tag);
+    body.replaceChildren(
+      el("fieldset", {}, el("legend", {}, "Documents"),
+        el("div", { className: "ticks" }, documents.map(({ id, filename }) => tick(filename, chosen.document_ids, id))),
+        more && el("p", { className: "quiet small" }, "Showing the newest 100.")),
+      tags.length ? el("fieldset", {}, el("legend", {}, "Tags (any of these)"),
+        el("div", { className: "ticks" }, tags.map((tag) => tick(tag, chosen.tags, tag)))) : "",
+      el("fieldset", {}, el("legend", {}, "Date of the document"),
+        el("div", { className: "row" }, day("From", "date_from"), day("Up to", "date_to")),
+        el("p", { className: "quiet small" }, "Documents without a date are left out if you choose one.")),
+      el("button", {
+        type: "button", className: "plain small",
+        onclick: () => {
+          forgetChoices();
+          fill(documents, more);
+        },
+      }, "Search all documents again"));
+    showSummary();
+  }
+
+  showSummary();
+  api("documents?limit=100").then(({ items, next_cursor }) => {
+    const ready = items.filter(({ status }) => status === "ready");
+    box.hidden = !ready.length;
+    fill(ready, Boolean(next_cursor));
+  }).catch((error) => notify(error.message));
+  return { box, describe: () => describeChoices(names) };
+}
+
 function askPage(page) {
+  const choice = chooser();
   const question = el("textarea", {
     required: true, maxLength: 2000, "aria-label": "Your question", placeholder: "Ask about your documents",
     onkeydown: (event) => {
@@ -147,7 +233,9 @@ function askPage(page) {
       const asked = question.value.trim();
       if (!asked) return;
       const answer = el("div", { className: "answer", role: "status" }, el("span", { className: "quiet" }, "Reading your documents…"));
-      const article = el("article", {}, el("p", { className: "asked" }, asked), answer);
+      const only = choice.describe();
+      const article = el("article", {}, el("p", { className: "asked" }, asked),
+        only && el("p", { className: "quiet small" }, `Only searched ${only}`), answer);
       talk.append(article);
       article.scrollIntoView({ block: "center" });
       question.value = "";
@@ -164,14 +252,14 @@ function askPage(page) {
   page.replaceChildren(
     el("div", {}, el("h1", {}, "What do you need to know?"),
       el("p", { className: "quiet" }, "Press a number in an answer to see the passage behind it. Each question stands on its own for now.")),
-    talk, form);
+    talk, choice.box, form);
   question.focus();
 }
 
 async function ask(question, answer, article) {
   let written = "";
   let citations = [];
-  for await (const [name, data] of streamed(await request("chat", { method: "POST", body: { question } }))) {
+  for await (const [name, data] of streamed(await request("chat", { method: "POST", body: { question, filters: chosenFilters() } }))) {
     if (name === "token") answer.textContent = written += data.text;
     if (name === "citations") ({ citations } = data);
     if (name === "error") throw new Error(data.message);
@@ -248,9 +336,11 @@ async function documentsPage(page) {
     className: "row",
     onsubmit: action(async (form) => {
       const problems = [];
-      for (const file of $("input", form).files) {
+      for (const file of form.elements.file.files) {
         const body = new FormData();
         body.append("file", file);
+        for (const tag of form.elements.tags.value.split(",")) if (tag.trim()) body.append("tags", tag);
+        if (form.elements.date.value) body.append("document_date", form.elements.date.value);
         try {
           const { duplicate } = await api("documents/upload", { method: "POST", body });
           if (duplicate) problems.push(`${file.name} is already here.`);
@@ -264,7 +354,9 @@ async function documentsPage(page) {
     }),
   },
   el("label", {}, "Add PDF or Word files, up to 25 MB each",
-    el("input", { type: "file", multiple: true, required: true, accept: ".pdf,.docx" })),
+    el("input", { type: "file", name: "file", multiple: true, required: true, accept: ".pdf,.docx" })),
+  el("label", {}, "Tags, separated by commas (optional)", el("input", { name: "tags", type: "text", autocomplete: "off" })),
+  el("label", {}, "Date of the document (optional)", el("input", { name: "date", type: "date" })),
   el("button", { className: "main" }, "Upload"));
 
   async function showList() {
@@ -303,7 +395,12 @@ async function documentsPage(page) {
       }),
     }, "Try again");
     return el("tr", {},
-      el("td", {}, item.filename, failure && el("div", { className: "bad small" }, failure)),
+      el("td", {}, item.filename,
+        (item.document_date || item.tags.length > 0) && el("div", { className: "quiet small" }, [
+          item.document_date && new Date(`${item.document_date}T00:00`).toLocaleDateString(undefined, { dateStyle: "medium" }),
+          ...item.tags,
+        ].filter(Boolean).join(", ")),
+        failure && el("div", { className: "bad small" }, failure)),
       el("td", {}, String(item.page_count ?? "")),
       el("td", { className: "when" }, new Date(item.created_at).toLocaleDateString(undefined, { dateStyle: "medium" })),
       el("td", {}, STATUS[item.status]),

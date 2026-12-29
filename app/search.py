@@ -5,12 +5,15 @@ exact names, codes and numbers, which embeddings often miss.
 """
 import time
 from dataclasses import dataclass, replace
+from datetime import date
+from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
+import numpy as np
 from fastapi import APIRouter
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import Text, cast, func, literal_column, select, text
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from sqlalchemy import ColumnElement, Text, cast, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.orm import Session
 
@@ -18,6 +21,7 @@ from app import ai
 from app.auth import CurrentMember, Member, no_nul
 from app.config import EMBEDDING_MODEL, SEARCH_MODE
 from app.db import organisation_session
+from app.documents import Tag
 from app.models import Chunk, Document, QueryRun, QueryRunChunk
 
 router = APIRouter(tags=["questions"])
@@ -48,20 +52,59 @@ class Passage:
     rrf: float | None = None  # only when two searches were joined
 
 
+class Filters(BaseModel):
+    """Which documents to look in. Without any of these, all of them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    document_ids: list[UUID] = Field([], max_length=100)
+    tags: list[Tag] = Field([], max_length=20, description="Documents with at least one of these")
+    date_from: date | None = Field(None, description="A document without a date is left out")
+    date_to: date | None = Field(None, description="This day included")
+
+    @model_validator(mode="after")
+    def dates_in_order(self) -> "Filters":
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValueError("date_from can't be after date_to")
+        return self
+
+    def used(self) -> dict:
+        return self.model_dump(mode="json", exclude_defaults=True)
+
+    def conditions(self, org_id: UUID) -> list[ColumnElement[bool]]:
+        """What to ask of a chunk."""
+        wanted = [
+            *([Document.id.in_(self.document_ids)] if self.document_ids else []),
+            *([Document.tags.overlap(self.tags)] if self.tags else []),
+            *([Document.document_date >= self.date_from] if self.date_from else []),
+            *([Document.document_date <= self.date_to] if self.date_to else []),
+        ]
+        return [Chunk.document_id.in_(select(Document.id).where(Document.org_id == org_id, *wanted))] if wanted else []
+
+
+EVERYTHING = Filters()
+
 PASSAGE = (
     Chunk.id, Chunk.document_id, Document.filename, Chunk.page_start, Chunk.page_end, Chunk.section_path, Chunk.content,
 )
 
 
-def nearest_passages(db: Session, org_id: UUID, vector: list[float], limit: int) -> list[Passage]:
+def nearest_passages(
+    db: Session, org_id: UUID, vector: list[float] | np.ndarray, limit: int, filters: Filters = EVERYTHING
+) -> list[Passage]:
     # Without this, the index can stop before it has met enough of a small organisation's passages.
     db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
     # At the default of 40 the index now and then misses a close passage, and which one varies from build to build.
     db.execute(text("SET LOCAL hnsw.ef_search = 200"))
+    distance = Chunk.embedding.cosine_distance(vector)
+    if chosen := filters.conditions(org_id):
+        # The index gives up after 20,000 passages, which may be before it reaches the few that were chosen. It can't be
+        # used to sort by a sum, so this compares every chosen passage instead.
+        distance = distance + literal_column("0")
     nearest = (
-        select(Chunk.id, Chunk.embedding.cosine_distance(vector).label("distance"))
+        select(Chunk.id, distance.label("distance"))
         # Vectors from different models can't be compared.
-        .where(Chunk.org_id == org_id, Chunk.embedding_model == EMBEDDING_MODEL)
+        .where(Chunk.org_id == org_id, Chunk.embedding_model == EMBEDDING_MODEL, *chosen)
         .order_by("distance")
         .limit(limit)
         .subquery()
@@ -76,7 +119,9 @@ def nearest_passages(db: Session, org_id: UUID, vector: list[float], limit: int)
     return [Passage(*row, dense_rank=rank) for rank, row in enumerate(rows, start=1)]
 
 
-def matching_passages(db: Session, org_id: UUID, question: str, limit: int) -> list[Passage]:
+def matching_passages(
+    db: Session, org_id: UUID, question: str, limit: int, filters: Filters = EVERYTHING
+) -> list[Passage]:
     """Passages that share words with the question. Those with more of them, closer together, come first."""
     # PostgreSQL would ask for every word of the question, and few passages have them all. One is enough to be ranked.
     words = cast(
@@ -85,7 +130,7 @@ def matching_passages(db: Session, org_id: UUID, question: str, limit: int) -> l
     rows = db.execute(
         select(*PASSAGE)
         .join(Document, Document.id == Chunk.document_id)
-        .where(Chunk.org_id == org_id, Chunk.search_vector.op("@@")(words))
+        .where(Chunk.org_id == org_id, Chunk.search_vector.op("@@")(words), *filters.conditions(org_id))
         .order_by(func.ts_rank_cd(Chunk.search_vector, words).desc(), Document.filename, Chunk.chunk_index)
         .limit(limit)
     )
@@ -113,24 +158,34 @@ def ranks(passage: Passage) -> list[int]:
 
 
 def best_passages(
-    db: Session, org_id: UUID, question: str, vector: list[float] | None, limit: int, mode: Mode
+    db: Session, org_id: UUID, question: str, vector: list[float] | np.ndarray | None, limit: int, mode: Mode,
+    filters: Filters = EVERYTHING,
 ) -> list[Passage]:
     """The vector is only needed when searching by meaning."""
     if mode == "dense":
-        return nearest_passages(db, org_id, vector, limit)
+        return nearest_passages(db, org_id, vector, limit, filters)
     if mode == "keyword":
-        return matching_passages(db, org_id, question, limit)
+        return matching_passages(db, org_id, question, limit, filters)
     return join_rankings(
-        nearest_passages(db, org_id, vector, CANDIDATES), matching_passages(db, org_id, question, CANDIDATES)
+        nearest_passages(db, org_id, vector, CANDIDATES, filters),
+        matching_passages(db, org_id, question, CANDIDATES, filters),
     )[:limit]
 
 
-def find(member: Member, question: str, limit: int, mode: Mode = SEARCH_MODE) -> tuple[list[Passage], int]:
+@lru_cache(maxsize=1000)
+def question_vector(question: str) -> np.ndarray:
+    """Asking the same thing again needs no call to Gemini. As an array, 1,000 of them take about 6 MB."""
+    return np.array(ai.embed_question(question), dtype=np.float32)
+
+
+def find(
+    member: Member, question: str, limit: int, mode: Mode = SEARCH_MODE, filters: Filters = EVERYTHING
+) -> tuple[list[Passage], int]:
     """The passages, best first, and how many milliseconds it took to find them."""
     started = time.perf_counter()
-    vector = None if mode == "keyword" else ai.embed_question(question)
+    vector = None if mode == "keyword" else question_vector(question)
     with organisation_session(member.org_id) as db:
-        passages = best_passages(db, member.org_id, question, vector, limit, mode)
+        passages = best_passages(db, member.org_id, question, vector, limit, mode, filters)
     return passages, milliseconds_since(started)
 
 
@@ -164,6 +219,7 @@ class SearchRequest(BaseModel):
     query: Question
     top_k: int = Field(5, ge=1, le=50)
     mode: Mode = SEARCH_MODE
+    filters: Filters = EVERYTHING
 
 
 class Scores(BaseModel):
@@ -191,10 +247,12 @@ class SearchOut(BaseModel):
 @router.post("/search")
 def search(body: SearchRequest, member: CurrentMember) -> SearchOut:
     """Ranked passages, with no written answer."""
-    passages, took = find(member, body.query, body.top_k, body.mode)
+    passages, took = find(member, body.query, body.top_k, body.mode, body.filters)
     run = QueryRun(
         id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=body.query, retrieval_ms=took,
-        total_ms=took, config={"mode": body.mode, "embedding_model": EMBEDDING_MODEL, "top_k": body.top_k},
+        total_ms=took, config={
+            "mode": body.mode, "embedding_model": EMBEDDING_MODEL, "top_k": body.top_k, "filters": body.filters.used(),
+        },
     )
     with organisation_session(member.org_id) as db:
         log_run(db, run, passages, in_prompt=False)

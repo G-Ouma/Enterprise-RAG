@@ -14,6 +14,7 @@ on:
         default: false
   pull_request:
     paths:
+      - .github/workflows/evaluate.yml
       - app/ai.py
       - app/chat.py
       - app/config.py
@@ -31,6 +32,8 @@ jobs:
   evaluate:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    outputs:
+      new_vectors: ${{ steps.vectors.outputs.new }}
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -76,8 +79,42 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: evaluation
-          # The vectors too, in case the test set changed and Gemini was asked for new ones.
-          path: |
-            results.json
-            evals/vectors.npz
+          path: results.json
           if-no-files-found: ignore
+      # Set when the test set or the splitting of documents changed, so that Gemini made vectors that aren't saved yet.
+      - if: always() && steps.key.outputs.found
+        id: vectors
+        run: if [ -n "$(git status --porcelain evals/vectors.npz)" ]; then echo "new=yes" >> "$GITHUB_OUTPUT"; fi
+      - if: always() && steps.vectors.outputs.new
+        uses: actions/upload-artifact@v4
+        with:
+          name: vectors
+          path: evals/vectors.npz
+
+  # A job of its own, so that the code under test never runs with permission to change the repository.
+  save-vectors:
+    needs: evaluate
+    if: >-
+      !cancelled() && needs.evaluate.outputs.new_vectors && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BRANCH: ${{ github.head_ref }}
+      AUTHOR: ${{ github.actor }}
+      AUTHOR_ID: ${{ github.actor_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: vectors
+          path: evals
+      - run: |
+          git config user.name "$AUTHOR"
+          git config user.email "$AUTHOR_ID+$AUTHOR@users.noreply.github.com"
+          git add evals/vectors.npz
+          git commit -m "Save Gemini's vectors for the test set"
+          git push origin "HEAD:$BRANCH"
