@@ -7,7 +7,7 @@ from sqlalchemy import func, insert, select, text
 from app import ai, chat
 from app.db import organisation_session
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun, QueryRunChunk
-from app.search import Passage, join_rankings, nearest_passages
+from app.search import Filters, Passage, join_rankings, nearest_passages
 from tests import files
 
 LEASE = files.pdf(files.text("The rent is due on the fifth."), files.PageBreak(), files.text("Pets need permission."))
@@ -71,6 +71,55 @@ def test_keyword_search_finds_shared_words_and_needs_no_gemini(api, acme, zenith
         assert search(api, acme, nothing, "keyword") == []
 
 
+def rent_letter(day):
+    return files.word(lambda document: document.add_paragraph(f"The rent is due on day {day}. Pay it by bank transfer."))
+
+
+@pytest.fixture
+def rents(api, acme, work):
+    """Three leases with different dates and tags, by name."""
+    acme.upload(api, "old.docx", rent_letter("one"), document_date="2024-01-10", tags=["lease", "nairobi"])
+    acme.upload(api, "new.docx", rent_letter("five"), document_date="2026-01-10", tags=["lease", "mombasa"])
+    acme.upload(api, "undated.docx", rent_letter("nine"))
+    work()
+    return {document.filename: str(document.id) for document in rows(acme, Document)}
+
+
+@pytest.mark.parametrize("mode", ["dense", "keyword", "hybrid"])
+def test_a_search_can_be_limited_to_some_documents(api, acme, zenith, rents, mode):
+    def found(account=acme, **filters):
+        body = {"query": "When is the rent due?", "mode": mode, "filters": filters}
+        reply = api.post("/v1/search", json=body, headers=account.headers)
+        assert reply.status_code == 200, reply.text
+        return {result["document_name"] for result in reply.json()["results"]}
+
+    assert found() == {"old.docx", "new.docx", "undated.docx"}
+    assert found(document_ids=[rents["old.docx"], rents["undated.docx"]]) == {"old.docx", "undated.docx"}
+    assert found(tags=["lease"]) == found(tags=["Nairobi ", "mombasa"]) == {"old.docx", "new.docx"}
+    assert found(date_from="2024-01-10") == {"old.docx", "new.docx"}  # no date, so it can't be known to fit
+    assert found(date_from="2024-01-11") == {"new.docx"} and found(date_to="2024-01-10") == {"old.docx"}
+    assert found(tags=["lease"], date_from="2025-01-01", document_ids=[rents["old.docx"]]) == set()  # all must fit
+    assert found(zenith, document_ids=list(rents.values())) == set()
+
+
+def test_a_question_can_be_limited_to_some_documents(api, acme, rents, gemini):
+    assert acme.ask(api, "When is the rent due?", filters={"tags": ["mombasa"]}).json()["status"] == "answered"
+    assert "day five" in gemini.prompts[0] and "day one" not in gemini.prompts[0] and "day nine" not in gemini.prompts[0]
+    nothing = acme.ask(api, "When is the rent due?", filters={"tags": ["kisumu"]}).json()
+    assert (nothing["status"], nothing["answer"]) == ("insufficient_evidence", chat.NOTHING_CHOSEN)
+    assert len(gemini.prompts) == 1
+    logged = [run.config["filters"] for run in rows(acme, QueryRun, QueryRun.created_at)]
+    assert logged == [{"tags": ["mombasa"]}, {"tags": ["kisumu"]}]
+
+
+@pytest.mark.parametrize("filters", [
+    {"date_from": "2026-01-02", "date_to": "2026-01-01"}, {"tags": [""]}, {"document_ids": ["one"]}, {"author": "me"},
+])
+def test_filters_that_make_no_sense_are_refused(api, acme, filters):
+    assert acme.ask(api, "When?", filters=filters).status_code == 422
+    assert api.post("/v1/search", json={"query": "When?", "filters": filters}, headers=acme.headers).status_code == 422
+
+
 def test_hybrid_search_joins_both_and_logs_the_places(api, acme, work):
     acme.upload(api, "Leave.docx", LEAVE)
     work()
@@ -117,7 +166,11 @@ def test_a_small_organisation_gets_all_its_results_from_a_crowded_index(acme, ze
         for method in ("seqscan", "bitmapscan", "sort"):  # make it use the vector index
             db.execute(text(f"SET LOCAL enable_{method} = off"))
         found = nearest_passages(db, acme.org_id, near(0.0), 10)
-    assert len(found) == 10 and {str(passage.document_id) for passage in found} == {acme.document_id}
+        # When it does give up early, a search of chosen documents still sees every passage in them.
+        db.execute(text("SET LOCAL hnsw.max_scan_tuples = 1"))
+        chosen = nearest_passages(db, acme.org_id, near(0.0), 10, Filters(document_ids=[acme.document_id]))
+    for passages in (found, chosen):
+        assert len(passages) == 10 and {str(passage.document_id) for passage in passages} == {acme.document_id}
 
 
 def test_vectors_from_another_model_are_left_out(api, acme, lease, gemini):
@@ -290,7 +343,7 @@ def test_a_closed_page_is_logged_as_cancelled(api, acme, lease, gemini):
 
 @pytest.mark.parametrize("body", [
     {"question": ""}, {"question": " "}, {"question": "x" * 2001}, {"question": "a\0b"}, {},
-    {"question": "When?", "filters": {}},  # not there yet, so it must not look as if it worked
+    {"question": "When?", "history": []},  # not there yet, so it must not look as if it worked
 ])
 def test_bad_questions_are_refused(api, acme, body):
     assert api.post("/v1/chat", json=body, headers=acme.headers).status_code == 422

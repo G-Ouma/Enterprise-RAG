@@ -16,7 +16,7 @@ from app.db import organisation_session
 from app.errors import AI_REFUSED, AI_UNAVAILABLE, ApiError
 from app.logs import log
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun
-from app.search import Passage, Question, find, log_run, milliseconds_since, still_there
+from app.search import EVERYTHING, Filters, Passage, Question, find, log_run, milliseconds_since, still_there
 
 router = APIRouter(tags=["questions"])
 
@@ -43,12 +43,14 @@ CONFIG = {
 NOT_COVERED = "Your documents don't answer this question."
 NOT_BACKED_UP = "I couldn't back up an answer with your documents, so I'm not giving one."
 NOTHING_TO_SEARCH = "There are no documents ready to search yet. Upload one, or wait until it has been read."
+NOTHING_CHOSEN = "None of your documents that are ready match what you chose. Choose others, or search all of them."
 
 
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: Question
+    filters: Filters = EVERYTHING
     stream: bool = True
 
 
@@ -78,8 +80,8 @@ class ChatOut(BaseModel):
 def chat(body: ChatRequest, member: CurrentMember):
     # Searching first means that a problem there is still an ordinary error, not one inside a stream.
     started = time.perf_counter()
-    passages, retrieval_ms = find(member, body.question, ANSWER_PASSAGES)
-    events = Answer(member, body.question, passages, started, retrieval_ms).events()
+    passages, retrieval_ms = find(member, body.question, ANSWER_PASSAGES, filters=body.filters)
+    events = Answer(member, body.question, passages, started, retrieval_ms, filters=body.filters).events()
     if body.stream:
         return StreamingResponse(
             (f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events),
@@ -98,7 +100,7 @@ def chat(body: ChatRequest, member: CurrentMember):
 class Answer:
     def __init__(
         self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int,
-        model: str | None = None,
+        model: str | None = None, filters: Filters = EVERYTHING,
     ):
         self.member, self.question, self.passages, self.started = member, question, passages, started
         # Without a named model, the backup steps in when the usual one is unavailable.
@@ -107,7 +109,7 @@ class Answer:
         self.failure: ai.AIUnavailable | None = None
         self.run = QueryRun(
             id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=question, retrieval_ms=retrieval_ms,
-            config=CONFIG,
+            config={**CONFIG, "filters": filters.used()},
         )
         self.conversation_id, self.message_id = uuid4(), uuid4()
 
@@ -117,7 +119,9 @@ class Answer:
             "query_run_id": str(self.run.id),
         }
         if not self.passages:
-            yield from self.finish("insufficient_evidence", NOTHING_TO_SEARCH)
+            yield from self.finish(
+                "insufficient_evidence", NOTHING_CHOSEN if self.run.config["filters"] else NOTHING_TO_SEARCH
+            )
             return
 
         written = ""
@@ -171,7 +175,7 @@ class Answer:
         self.run.total_ms = milliseconds_since(self.started)
         self.run.input_tokens, self.run.output_tokens = self.usage.input_tokens, self.usage.output_tokens
         self.run.cost_usd = self.usage.cost
-        self.run.config = {**CONFIG, "answer_model": self.usage.model}
+        self.run.config = {**self.run.config, "answer_model": self.usage.model}
         with organisation_session(org_id) as db:
             db.add(Conversation(
                 id=self.conversation_id, org_id=org_id, user_id=self.member.user_id, title=self.question[:80]

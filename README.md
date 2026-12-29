@@ -4,7 +4,7 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 4 of 7.** You can upload PDF and Word files and get cited answers, and a fixed test set scores how good they are.
+> **Status: milestone 5 of 7.** You can upload PDF and Word files, ask all or some of them, and get cited answers. A fixed test set scores how good they are.
 
 ## Milestones
 
@@ -14,7 +14,7 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 | ✅ | 2. Ingestion | 20 varied PDF and Word files finish without help, and repeats add nothing |
 | ✅ | 3. First cited answer, deployed | On the live site, every citation opens the right page or section |
 | ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
-| | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
+| ✅ | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
 | | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup |
 
@@ -48,7 +48,7 @@ Uploading the same file twice returns the document that's already there, even un
 
 ## How a question is answered
 
-1. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents.
+1. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents. The person can limit this to some documents, tags or dates.
 2. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
 3. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
 4. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
@@ -72,8 +72,8 @@ Each question is logged with the passages used, the model that answered, the tim
 | `GET /v1/documents/{id}/file` | A link to the original file that works for 5 minutes |
 | `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
-| `POST /v1/search` | The closest passages, with no written answer |
-| `POST /v1/chat` | An answer with citations, sent as it's written. Add `"stream": false` for plain JSON |
+| `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
+| `POST /v1/chat` | An answer with citations, sent as it's written. Takes the same `filters`. Add `"stream": false` for plain JSON |
 | `GET /healthz` | The process is running |
 | `GET /readyz` | The database and pgvector version are usable |
 
@@ -104,6 +104,20 @@ The first two rows are from 27 December 2026, on the first 50 questions. The las
 | Both joined | 0.981 | 0.742 |
 
 Search by meaning already finds the exact codes and names. Joining keywords pushed right passages lower down for questions in everyday words. `POST /v1/search` can still use either with `mode`.
+
+**Reranking was tried and left out.** A cross-encoder reads the question together with each of the 20 closest passages, and puts them in a new order. Four free ones, in their small int8 versions, all made the order worse:
+
+| Order of the 20 closest passages | Recall@5 | MRR |
+|---|---|---|
+| As found (used) | 0.969 | 0.922 |
+| mxbai-rerank-xsmall-v1 | 0.962 | 0.859 |
+| ms-marco-MiniLM-L-12-v2 | 0.956 | 0.846 |
+| ms-marco-MiniLM-L-6-v2 | 0.956 | 0.833 |
+| bge-reranker-base | 0.875 | 0.838 |
+
+Even the lightest took about 4 seconds for 20 full-size passages on one processor core.
+
+**A cut-off for weak evidence was left out too.** The idea was to refuse a question when even its closest passage isn't close enough. But an answerable question's best similarity can be as low as 0.604, and the lowest of an unanswerable one is 0.640. No cut-off refuses any of those 20 without also refusing one that has an answer.
 
 - **Recall@5** is the share of the needed passages that are among the first five found.
 - **MRR** is higher the nearer the first right passage is to the top. 1 means always first.
@@ -158,6 +172,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - A citation shows where a statement should come from, but nothing checks yet that the passage really supports it. That comes in milestone 6, so read the passage before relying on an answer.
 - Each question stands on its own. Follow-up questions come in milestone 6.
 - Search goes by meaning only. In the test set it found every exact code and name, but in a much larger collection some could be missed.
+- Tags and dates are set when a file is uploaded. To change them, delete the file and upload it again.
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
 - Word files have no fixed pages, so their chunks point to a heading instead. Text in headers, footers, footnotes and text boxes isn't read.
 - Tables in a PDF come out as plain lines of text, without their columns.
