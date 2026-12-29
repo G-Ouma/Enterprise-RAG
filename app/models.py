@@ -341,3 +341,28 @@ class EvalRun(Base):
     config: Mapped[dict] = mapped_column(JSONB)
     metrics: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class ServiceCount(Base):
+    """How often a part of the service worked and failed in one hour, for everyone together. Not customer data."""
+
+    __tablename__ = "service_counts"
+
+    part: Mapped[str] = mapped_column(primary_key=True)
+    hour: Mapped[datetime] = mapped_column(primary_key=True)
+    ok: Mapped[int]
+    failed: Mapped[int]
+    last_ok_at: Mapped[datetime | None]
+    last_failed_at: Mapped[datetime | None]
+    last_problem: Mapped[str | None]  # an error code or one of our own sentences, never a customer's text
+
+
+class WorkerStatus(Base):
+    """One row: the last sign of life of any worker. Not customer data."""
+
+    __tablename__ = "worker_status"
+    __table_args__ = (CheckConstraint("id = 1", name="worker_status_one_row"),)
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    seen_at: Mapped[datetime]
+    waiting_since: Mapped[datetime | None]  # when the first waiting job could have started; empty if none waits

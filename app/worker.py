@@ -5,6 +5,7 @@ Jobs wait in PostgreSQL, so nothing is lost in a restart, and several workers ca
 import hashlib
 import signal
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,12 +18,12 @@ from sqlalchemy.dialects.postgresql import insert as insert_new
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from app import ai, storage
+from app import ai, health, storage
 from app.config import EMBEDDING_MODEL, daily_budget, required
 from app.db import problem_with_database, sessions
-from app.extract import ChunkText, UnreadableFile, extract, make_chunks
+from app.extract import FAILURES, ChunkText, UnreadableFile, extract, make_chunks
 from app.logs import log, set_up_logging
-from app.models import Chunk, Document, IngestionJob, SavedEmbedding
+from app.models import Chunk, Document, IngestionJob, SavedEmbedding, WorkerStatus
 from app.spending import add_spending, embedding_cost, over_budget
 
 MAX_ATTEMPTS = 3
@@ -30,6 +31,11 @@ STALE = timedelta(minutes=10)  # a running job with no sign of life for this lon
 POLL_SECONDS = 2
 BUSY_SECONDS = 60  # Gemini's limits are counted by the minute
 MAX_WAITS = 5  # in a row, before the attempt counts as failed
+REPORT_SECONDS = 30
+SERVICE_FAULTS = {  # failures that no other file would have avoided
+    "storage_unavailable", "embedding_unavailable", "embedding_refused", "worker_stopped", "internal_error",
+}
+last_report = float("-inf")
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,23 @@ class OverBudget(Exception):
 
 def open_session(org_id: UUID | None = None) -> Session:
     return sessions("WORKER_DATABASE_URL")(info={"org_id": org_id})
+
+
+def report() -> None:
+    """A sign of life with the state of the whole queue, for the Status page. At most one every REPORT_SECONDS."""
+    global last_report
+    if time.monotonic() - last_report < REPORT_SECONDS:
+        return
+    due = IngestionJob.status == "queued", IngestionJob.run_after <= func.now()
+    with open_session() as db:
+        # Since when the first one could have been processed. A job that waits before its next attempt isn't due yet.
+        waiting_since = db.scalar(select(func.min(IngestionJob.run_after)).where(*due))
+        values = {"seen_at": func.now(), "waiting_since": waiting_since}
+        db.execute(insert_new(WorkerStatus).values(id=1, **values).on_conflict_do_update(
+            index_elements=["id"], set_=values,
+        ))
+        db.commit()
+    last_report = time.monotonic()
 
 
 def claim_next() -> Claim | None:
@@ -92,6 +115,7 @@ def enter_stage(claim: Claim, stage: str) -> None:
     with open_session(claim.org_id) as db:
         update_job(db, claim, stage=stage, locked_at=func.now())
         db.commit()
+    report()
 
 
 def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
@@ -132,6 +156,7 @@ def process(claim: Claim, should_stop: Callable[[float], bool]) -> None:
             update(Document).where(Document.id == claim.document_id).values(status="ready", page_count=pages)
         )
         db.commit()
+    health.went_well("uploads")
     log.info("document ready", extra={"fields": {**fields(claim), "chunks": len(chunks)}})
 
 
@@ -249,6 +274,8 @@ def record_failure(claim: Claim, code: str, try_again: bool) -> None:
             document_status = "ready" if had_chunks else "failed"
         db.execute(update(Document).where(Document.id == claim.document_id).values(status=document_status))
         db.commit()
+    if code in SERVICE_FAULTS:
+        health.went_wrong("uploads", FAILURES[code])
     log.warning("processing failed", extra={"fields": {**fields(claim), "code": code, "try_again": again}})
 
 
@@ -304,6 +331,7 @@ def run(should_stop: Callable[[float], bool]) -> None:
     """Work until told to stop. should_stop waits for up to the given seconds."""
     while not should_stop(0):
         try:
+            report()
             rescue_stale_jobs()
             busy = run_one(should_stop)
         except Exception:  # most likely the database is down for a moment
@@ -329,7 +357,8 @@ def main() -> None:
     for name in (signal.SIGINT, signal.SIGTERM):
         signal.signal(name, lambda *_: stopping.set())  # finish the current document, then stop
     log.info("worker started")
-    run(stopping.wait)
+    with health.writing_counts(open_session):
+        run(stopping.wait)
     log.info("worker stopped")
 
 

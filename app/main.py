@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import ai, auth, chat, conversations, documents, members, search, storage, usage, worker
+from app import ai, auth, chat, conversations, documents, health, members, search, status, storage, usage, worker
 from app.config import daily_budget, jwt_secret
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
@@ -29,7 +29,8 @@ async def lifespan(app: FastAPI):
     if problem:
         raise RuntimeError(problem)
     log.info("started")
-    with worker.in_background() if os.getenv("RUN_WORKER") == "true" else nullcontext():
+    working = worker.in_background() if os.getenv("RUN_WORKER") == "true" else nullcontext()
+    with health.writing_counts(SessionLocal), working:
         yield
 
 
@@ -44,6 +45,8 @@ app.include_router(search.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
 app.include_router(conversations.router, prefix="/v1")
 app.include_router(usage.router, prefix="/v1")
+app.include_router(status.router, prefix="/v1")
+app.include_router(status.public)
 
 WEB = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=WEB), name="web")

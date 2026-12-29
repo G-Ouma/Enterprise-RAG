@@ -37,7 +37,7 @@ from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, text  # noqa: E402
 
-from app import ai, set_passwords, storage, worker  # noqa: E402
+from app import ai, health, set_passwords, status, storage, worker  # noqa: E402
 from app.config import EMBEDDING_SIZE  # noqa: E402
 from app.db import organisation_session  # noqa: E402
 from app.main import app  # noqa: E402
@@ -65,6 +65,8 @@ def empty_tables(tables):
     names = ", ".join(table.name for table in Base.metadata.sorted_tables)
     with owner.begin() as connection:
         connection.execute(text(f"TRUNCATE {names} CASCADE"))
+    health.tallies.clear()
+    status.last_look, worker.last_report = None, float("-inf")
 
 
 @pytest.fixture
@@ -158,6 +160,10 @@ class StandInGemini:
         vector[0] += 0.01 + zlib.crc32(text.encode()) % 997 / 1e5  # so that no two texts are equally close
         return vector
 
+    def check_access(self):
+        if self.error:
+            raise self.error
+
     def embed_documents(self, texts, title):
         if self.error:
             raise self.error
@@ -190,7 +196,7 @@ class StandInGemini:
 @pytest.fixture
 def gemini(monkeypatch):
     stand_in = StandInGemini()
-    for name in ("embed_documents", "embed_question", "write", "write_json"):
+    for name in ("check_access", "embed_documents", "embed_question", "write", "write_json"):
         monkeypatch.setattr(ai, name, getattr(stand_in, name))
     question_vector.cache_clear()
     return stand_in

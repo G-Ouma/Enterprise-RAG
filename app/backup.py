@@ -24,7 +24,8 @@ from app.models import Base
 from app.security import now
 
 # Old sign-ins and links could be used again after a restore. People sign in anew, and admins make new links.
-LEFT_OUT = {"refresh_tokens", "invitations", "rate_limits"}
+# The counts and the worker's sign of life are about the old place, not the new one.
+LEFT_OUT = {"refresh_tokens", "invitations", "rate_limits", "service_counts", "worker_status"}
 TABLES = [table.name for table in Base.metadata.sorted_tables if table.name not in LEFT_OUT]  # parents come first
 BLOCK = 1024 * 1024
 

@@ -10,9 +10,11 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from app import health
 from app.config import required, web_address
 
 LINK_SECONDS = 300
+CHECK_FILE = "status-check"  # no document has this key, because theirs start with an organisation's ID
 
 
 class StorageUnavailable(Exception):
@@ -63,6 +65,20 @@ def key_for(org_id: UUID, document_id: UUID) -> str:
 
 
 def call(method, **arguments):
+    """Counted for the Status page. A missing file is an answer too, so the storage works."""
+    try:
+        result = ask(method, **arguments)
+    except StorageUnavailable:
+        health.went_wrong("storage", "It couldn't be reached or refused a request")
+        raise
+    except FileMissing:
+        health.went_well("storage")
+        raise
+    health.went_well("storage")
+    return result
+
+
+def ask(method, **arguments):
     try:
         return method(Bucket=bucket(), **arguments)
     except ClientError as error:
@@ -71,6 +87,11 @@ def call(method, **arguments):
         raise StorageUnavailable from error
     except BotoCoreError as error:
         raise StorageUnavailable from error
+
+
+def check_access() -> None:
+    """Saves a tiny file, always the same one."""
+    ask(client().put_object, Key=CHECK_FILE, Body=b"ok", ContentType="text/plain")
 
 
 def save(key: str, content: bytes, mime_type: str) -> None:
@@ -82,6 +103,7 @@ def load(key: str) -> bytes:
     try:
         return body.read()
     except (BotoCoreError, OSError) as error:
+        health.went_wrong("storage", "The connection broke while reading a file")
         raise StorageUnavailable from error
 
 

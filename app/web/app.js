@@ -739,6 +739,45 @@ async function membersPage(page) {
   await showList();
 }
 
+// --- Status ---
+
+async function statusPage(page) {
+  const report = el("div", { className: "stack" });
+
+  async function show() {
+    const { status, checked_at, parts, queue, uploads } = await api("status");
+    const troubled = parts.filter((part) => part.status === "problem").length;
+    const share = (part) => (part.failed_share === null ? "No requests" : part.failed_share ? `${(100 * part.failed_share).toFixed(1)}%` : "None");
+    report.replaceChildren(
+      el("p", { className: status === "ok" ? "label checked" : "label doubtful" },
+        el("strong", {}, status === "ok" ? "Everything works" : `${troubled} of ${parts.length} parts ${troubled === 1 ? "has" : "have"} a problem`),
+        ` Looked at ${new Date(checked_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`),
+      el("section", {}, el("h2", {}, "The service"), el("div", { className: "table" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["Part", "State", "Failed, last 24 hours"].map((name) => el("th", { scope: "col" }, name)))),
+        el("tbody", {}, parts.map((part) => el("tr", {},
+          el("td", {}, part.name),
+          el("td", {}, part.status === "ok" ? part.detail : el("span", { className: "bad" }, `Problem: ${part.detail}`)),
+          el("td", {}, part.counted ? share(part) : ""))))))),
+      el("section", {}, el("h2", {}, "Your organisation's uploads"),
+        el("dl", {}, [
+          ["Waiting", queue.waiting ? `${queue.waiting}, the first since ${new Date(queue.waiting_since).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : "0"],
+          ["Being read now", String(queue.running)],
+          ["Ready in the last 24 hours", String(uploads.ready)],
+          ["Failed in the last 24 hours", String(uploads.failed)],
+        ].map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value))))),
+      uploads.failures.length ? el("section", {}, el("h2", {}, "Why uploads failed"), el("div", { className: "table" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["Reason", "Caused by", "Files"].map((name) => el("th", { scope: "col" }, name)))),
+        el("tbody", {}, uploads.failures.map((failure) => el("tr", {},
+          el("td", {}, failure.message), el("td", {}, failure.ours ? "The service" : "The file or your limit"), el("td", {}, String(failure.count)))))))) : "");
+  }
+
+  page.replaceChildren(el("div", { className: "stack" },
+    el("div", {}, el("h1", {}, "Status"),
+      el("p", { className: "quiet" }, "Whether each part of the service works. It is looked at again at most once a minute.")),
+    el("div", {}, el("button", { type: "button", onclick: action(show) }, "Look again")), report));
+  await show();
+}
+
 // --- Usage ---
 
 async function usagePage(page) {
@@ -794,8 +833,8 @@ async function usagePage(page) {
 
 // --- Finding the right page ---
 
-const PAGES = { ask: askPage, documents: documentsPage, members: membersPage, usage: usagePage };
-const ADMIN_PAGES = ["members", "usage"];
+const PAGES = { ask: askPage, documents: documentsPage, members: membersPage, usage: usagePage, status: statusPage };
+const ADMIN_PAGES = ["members", "usage", "status"];
 
 function showRole() {
   for (const name of ADMIN_PAGES) $(`nav a[href="#${name}"]`).hidden = session.get()?.role !== "admin";
