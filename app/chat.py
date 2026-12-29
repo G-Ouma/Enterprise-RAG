@@ -30,13 +30,13 @@ SYSTEM = f"""You answer questions for staff, using only the sources from their o
 An answer without source numbers is thrown away.
 - Use nothing you know from elsewhere. A source on a similar topic is not an answer: it must be about the same company, \
 person, product and time as the question. {SAME_THING}
-- A question can ask for several things. Look for each one. If the sources cover only some, answer those and say which \
-one they don't cover. That is more useful than no answer.
+- A question can ask for several things. If the sources cover only some of them, answer those and say what is missing. \
+That is more useful than no answer.
 - If the question is broad and the sources cover its subject without settling it, say so and give what they do say.
 - If sources differ because one is newer, the newest is what holds now. Use an older one only when asked about its time.
 - If they disagree for any other reason, give both and say which document says what.
-- If the sources answer no part of the question, reply with exactly {NO_ANSWER} and nothing else. Do that too when all \
-you could say is that they don't mention it.
+- If the sources answer no part of the question, reply with exactly {NO_ANSWER} and nothing else. Never explain that \
+the sources don't mention it. {NO_ANSWER} says so.
 
 {ONLY_MATERIAL}"""
 
@@ -177,6 +177,9 @@ class Answer:
             ]}
             if cited:
                 check = check_statements(self.question, answer, cited)
+                if check.is_a_refusal:  # so it's shown and counted like any other
+                    status, answer, cited = "insufficient_evidence", NOT_COVERED, {}
+                    yield "citations", {"citations": []}
         finally:  # also when the person closes the page while the answer is being checked
             self.save(status, answer, cited, check)
         # The answer can differ from the pieces already sent, so it's repeated in full.

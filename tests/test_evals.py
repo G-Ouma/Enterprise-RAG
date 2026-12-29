@@ -211,7 +211,7 @@ def test_the_judge_gives_all_four_scores(gemini, monkeypatch):
     }
     prompts = []
 
-    def write_json(prompt, schema):
+    def write_json(prompt, schema, usage):
         prompts.append(prompt)
         fields = set(schema["properties"])
         for reply in replies.values():
@@ -237,5 +237,5 @@ def test_the_judge_asks_again_when_a_reply_does_not_fit(monkeypatch):
         verdict: int
 
     replies = iter(["not json", '{"verdict": 1}'])
-    monkeypatch.setattr(ai, "write_json", lambda prompt, schema: next(replies))
+    monkeypatch.setattr(ai, "write_json", lambda prompt, schema, usage: next(replies))
     assert Judge().generate("?", Verdict).verdict == 1

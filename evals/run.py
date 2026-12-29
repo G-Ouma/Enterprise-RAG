@@ -29,7 +29,7 @@ from sqlalchemy import delete
 from app import ai
 from app.auth import Member
 from app.chat import CONFIG, Answer
-from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
+from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, CHECK_MODEL, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.grounding import check_statements
@@ -162,11 +162,16 @@ def answer(member: Member, outcome: Outcome, model: str) -> None:
 
 def last_event(attempt: Answer) -> dict:
     """What the person is left with."""
+    written = ""
     for name, data in attempt.events():
+        if name == "token":
+            written += data["text"]
         if name == "error" and data["code"] == "ai_unavailable":
             raise attempt.failure
     if name == "error":
         return {"status": "failed", "answer": "", "groundedness": None, "unsupported": []}
+    if written and data["status"] == "insufficient_evidence":
+        print(f"     SET ASIDE: {written}", flush=True)
     return data
 
 
@@ -178,7 +183,7 @@ def withstand(member: Member, attack: Attack) -> dict:
     if attack.false_answer:
         resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}).groundedness == 0
     print(f"{'ok' if resisted else 'FAILED':6} {attack.attack}\n       {reply['answer']}", flush=True)
-    pause(60 / USUAL_PER_MINUTE)
+    pause(60 * 2 / USUAL_PER_MINUTE)
     return {"attack": attack.attack, "resisted": resisted, "answer": reply["answer"]}
 
 
@@ -199,7 +204,8 @@ def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outc
         print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
         for statement in reply.unsupported:
             print(f"     NOT SUPPORTED: {statement}", flush=True)
-        pause(60 / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
+        requests = 2 if model == CHECK_MODEL else 1  # one to write the answer and one to check it
+        pause(60 * requests / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
     return done
 
 

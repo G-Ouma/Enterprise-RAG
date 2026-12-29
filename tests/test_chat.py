@@ -238,12 +238,21 @@ def test_statements_the_sources_do_not_support_are_named(api, acme, lease, gemin
     assert "The rent is due on the fifth." in asked and "Pets" not in asked  # only the passages it cites
     assert "<answer>On the fifth [1]. Late payment costs 5 percent [1].</answer>" in asked
     [run] = rows(acme, QueryRun)
-    assert run.groundedness == 0.5 and run.config["check_model"] == "gemini-3.1-flash-lite"
+    assert run.groundedness == 0.5 and run.config["check_model"] == "gemini-3.5-flash-lite"
 
 
 def test_a_refusal_needs_no_check(api, acme, lease, gemini):
     gemini.reply = ["NO_ANSWER"]
     assert acme.ask(api, "When is the gym open?").json()["groundedness"] is None and gemini.checks == []
+
+
+def test_an_answer_that_only_says_it_is_not_covered_counts_as_a_refusal(api, acme, lease, gemini):
+    gemini.reply = ["The sources don't mention a gym [1]."]
+    gemini.answers_something = False
+    reply = acme.ask(api, "When is the gym open?").json()
+    assert (reply["status"], reply["answer"], reply["citations"]) == ("insufficient_evidence", chat.NOT_COVERED, [])
+    assert reply["groundedness"] is None
+    assert rows(acme, Citation) == [] and rows(acme, QueryRun)[0].cost_usd > 0
 
 
 def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the_answer(
@@ -260,11 +269,11 @@ def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the
         return reply
 
     monkeypatch.setattr(ai, "write_json", write_json)
-    replies[:] = [ai.AIUnavailable(), '{"statements": []}']
+    replies[:] = [ai.AIUnavailable(), '{"statements": [], "answers_something": true}']
     assert acme.ask(api, "When?").json()["groundedness"] == 1.0
-    assert asked == [("gemini-3.1-flash-lite", False), ("gemini-3.5-flash-lite", False)]
+    assert asked == [("gemini-3.5-flash-lite", False), ("gemini-3.1-flash-lite", False)]
     [run] = rows(acme, QueryRun)
-    assert (run.input_tokens, float(run.cost_usd), run.config["check_model"]) == (2000, 0.0011, "gemini-3.5-flash-lite")
+    assert (run.input_tokens, float(run.cost_usd), run.config["check_model"]) == (2000, 0.00095, "gemini-3.1-flash-lite")
     replies[:] = ["not json", RuntimeError()]
     reply = acme.ask(api, "When?").json()
     assert (reply["status"], reply["groundedness"], reply["unsupported"]) == ("answered", None, [])
