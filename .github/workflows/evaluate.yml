@@ -70,23 +70,14 @@ jobs:
           pip install -r requirements-eval.txt
           alembic upgrade head
           python -m app.set_passwords
-      # Gemini's vectors for the test set, so that a second run doesn't use up the free daily limit.
-      - if: steps.key.outputs.found
-        uses: actions/cache/restore@v4
-        with:
-          path: evals/downloads/vectors.npz
-          key: vectors-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: vectors-
       - if: steps.key.outputs.found
         run: python -m evals.run $OPTIONS --output results.json
-      - if: always() && steps.key.outputs.found && hashFiles('evals/downloads/vectors.npz')
-        uses: actions/cache/save@v4
-        with:
-          path: evals/downloads/vectors.npz
-          key: vectors-${{ github.run_id }}-${{ github.run_attempt }}
       - if: always() && steps.key.outputs.found
         uses: actions/upload-artifact@v4
         with:
           name: evaluation
-          path: results.json
+          # The vectors too, in case the test set changed and Gemini was asked for new ones.
+          path: |
+            results.json
+            evals/vectors.npz
           if-no-files-found: ignore

@@ -110,7 +110,7 @@ Search by meaning already finds the exact codes and names. Joining keywords push
 
 `--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
 
-The first run asks Gemini for about 320 vectors, and its free tier allows 1,000 a day. Later runs reuse them from `evals/downloads`, and only ask for texts that changed. Answers always send their question again, so that the times are real.
+Gemini's free tier allows only 1,000 vectors a day, so those of the test set are kept in `evals/vectors.npz`. Gemini is only asked about texts that changed, and the new vectors are added to that file, ready to commit. On GitHub, the updated file is in the run's `evaluation` download. Answers always send their question again, so that the times are real.
 
 Each run is saved in the `eval_runs` table with the commit and settings behind it. To run it on GitHub, add a repository secret named `GEMINI_API_KEY` and start **Evaluate** on the Actions tab. With that secret, pull requests that change the search get its scores too.
 
