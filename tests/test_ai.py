@@ -19,6 +19,8 @@ def server(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             Handler.requests.append((self.path, body))
+            if int(self.headers.get("X-Server-Timeout", 60)) < 10:  # as the real one does
+                Handler.status = 400
             if "streamGenerateContent" in self.path:
                 problem = Handler.problems.get(self.path.split("/")[-1].split(":")[0])
                 if problem == "silent":
@@ -29,7 +31,12 @@ def server(monkeypatch):
             reply = {"error": {"code": Handler.status, "message": "no", "status": "NO", "details": [
                 {"violations": [{"quotaId": f"EmbedContentRequests{Handler.limit}PerProjectPerModel-FreeTier"}]}
             ]}}
-            if Handler.status == 200:
+            if Handler.status == 200 and ":generateContent" in self.path:
+                reply = {
+                    "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 7},
+                }
+            elif Handler.status == 200:
                 reply = {"embeddings": [{"values": [0.1] * Handler.size} for _ in body["requests"]]}
             data = json.dumps(reply).encode()
             self.send_response(Handler.status)
@@ -116,6 +123,19 @@ def test_a_reply_arrives_in_pieces_with_its_cost(server):
     assert body["contents"][0]["parts"][0]["text"] == "the sources"
     assert (usage.input_tokens, usage.output_tokens) == (20, 10)
     assert float(usage.cost) == pytest.approx((20 * 0.30 + 10 * 2.50) / 1e6)
+
+
+def test_a_quick_reply_in_a_given_shape(server):
+    usage = ai.Usage("gemini-3.1-flash-lite")
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    assert ai.write_json("Fine?", schema, "Be brief.", usage, patient=False) == '{"ok": true}'
+    [(path, body)] = server.requests
+    assert "gemini-3.1-flash-lite" in path and body["systemInstruction"]["parts"] == [{"text": "Be brief."}]
+    assert (usage.input_tokens, usage.output_tokens) == (20, 7)
+    server.status = 503
+    with pytest.raises(ai.AIUnavailable):
+        ai.write_json("Fine?", schema, usage=usage, patient=False)
+    assert len(server.requests) == 2  # it didn't try again
 
 
 @pytest.mark.parametrize("reason", ["MAX_TOKENS", "SAFETY", None])
