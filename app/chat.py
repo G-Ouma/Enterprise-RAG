@@ -63,6 +63,7 @@ class ChatRequest(BaseModel):
     conversation_id: UUID | None = None  # to ask on in one of your conversations; null starts a new one
     filters: Filters = EVERYTHING
     stream: bool = True
+    wait_for_check: bool = False  # sends no pieces, so the answer only arrives once it has been checked
 
 
 class ChatOut(BaseModel):
@@ -89,7 +90,10 @@ def chat(body: ChatRequest, member: Asker):
         follow_up = understand(member, body.conversation_id, question)
         question = follow_up.question
     passages, retrieval_ms = find(member, question, ANSWER_PASSAGES, filters=body.filters)
-    answer = Answer(member, question, passages, started, retrieval_ms, filters=body.filters, follow_up=follow_up)
+    answer = Answer(
+        member, question, passages, started, retrieval_ms, filters=body.filters, follow_up=follow_up,
+        wait_for_check=body.wait_for_check,
+    )
     events = answer.events()
     if body.stream:
         return StreamingResponse(
@@ -110,18 +114,22 @@ class Answer:
     def __init__(
         self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int,
         model: str | None = None, filters: Filters = EVERYTHING, follow_up: FollowUp | None = None,
+        wait_for_check: bool = False,
     ):
         self.member, self.question, self.passages, self.started = member, question, passages, started
         # Without a named model, the backup steps in when the usual one is unavailable.
         self.write = ai.write if model else ai.write_with_backup
         self.usage = ai.Usage(model or ANSWER_MODEL)
+        self.wait_for_check = wait_for_check
         self.failure: ai.AIUnavailable | None = None
         self.follow_up = follow_up
         self.asked = follow_up.asked if follow_up else question  # in the person's own words
         self.understood_as = question if question != self.asked else None
         self.run = QueryRun(
             id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=self.asked, retrieval_ms=retrieval_ms,
-            config={**CONFIG, "filters": filters.used(), "understood_as": self.understood_as},
+            config={
+                **CONFIG, "filters": filters.used(), "understood_as": self.understood_as, "wait_for_check": wait_for_check,
+            },
         )
         self.conversation_id, self.message_id = follow_up.conversation_id if follow_up else uuid4(), uuid4()
 
@@ -142,7 +150,8 @@ class Answer:
         try:
             for piece in hold_back_no_answer(self.write(SYSTEM, make_prompt(self.question, self.passages), self.usage)):
                 written += piece
-                yield "token", {"text": piece}
+                if not self.wait_for_check:
+                    yield "token", {"text": piece}
         except ai.AIUnavailable as unavailable:
             self.failure = unavailable
             error = AI_UNAVAILABLE

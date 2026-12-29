@@ -20,7 +20,7 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 | ✅ | 4. Evaluation baseline | 50 questions scored, with the same retrieval scores on every run |
 | ✅ | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | ✅ | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
-| ✅ | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup |
+| ✅ | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup. The speed was met on GitHub's test machine, but [not on Render's free plan](#with-10-people-at-once) |
 
 The numbers are starting targets, to be reset after milestone 4 measures a baseline.
 
@@ -106,7 +106,7 @@ Uploading the same file twice returns the document that's already there, even un
 2. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents. The person can limit this to some documents, tags or dates.
 3. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
 4. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
-5. A second Gemini call compares each statement with the passages it cites. The answer is already on the screen by then, so anything they don't support is listed in a warning under it. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
+5. A second Gemini call compares each statement with the passages it cites. The answer is already on the screen by then, labelled "Not checked yet". The label then changes to "Checked", or to "Check this first" with a list of what the passages don't support. If the check itself fails, it says "Not checked". Anyone who would rather wait can tick **Wait for the check**, and then the server sends nothing of the answer until it has been checked. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
 6. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
 
 Gemini 3.5 Flash-Lite writes the answers. If it's busy, over its limit or silent for 10 seconds, Gemini 3.1 Flash-Lite answers instead.
@@ -139,7 +139,7 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
 | `GET /v1/usage` | Questions, refusals, speed, cost and ratings of the last `days` (30 unless you say otherwise). Admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
-| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"stream": false` for plain JSON |
+| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
 | `GET /v1/conversations` | Your own conversations, the last used first. Nobody else can see them, not even an admin |
 | `GET /v1/conversations/{id}` | Its questions and answers, with citations and your ratings |
 | `DELETE /v1/conversations/{id}` | Delete it, with its entries in the question log |
@@ -280,7 +280,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 
 ## Limits today
 
-- The check of an answer is a model's opinion too, so it can miss a mistake. Read the passage before relying on an important answer.
+- The check of an answer is a model's opinion too, so an answer labelled "Checked" can still be wrong. Read the passage before relying on an important answer.
 - Deleting a document doesn't change earlier answers that used it. They keep its name, but its passages are gone. Delete the conversation to remove the answer too.
 - Search goes by meaning only. In the test set it found every exact code and name, but in a much larger collection some could be missed.
 - Tags and dates are set when a file is uploaded. To change them, delete the file and upload it again.

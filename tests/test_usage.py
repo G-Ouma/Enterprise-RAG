@@ -68,6 +68,9 @@ def test_the_time_of_the_check_is_kept_apart(api, acme, gemini, work):
     report = usage(api, acme)
     assert report["answer_seconds"] == {"median": 2, "p95": 9}
     assert report["checked_seconds"] == {"median": 3, "p95": 9}
+    # Whoever waits for the check only sees the answer after it.
+    run("UPDATE query_runs SET total_ms = 3000, check_ms = 1000, config = config || '{\"wait_for_check\": true}'")
+    assert usage(api, acme)["answer_seconds"] == {"median": 3, "p95": 3}
 
 
 def test_only_the_chosen_days_count(api, acme, gemini):

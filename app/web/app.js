@@ -50,6 +50,12 @@ const session = {
   clear: () => sessionStorage.removeItem("session"),
 };
 
+// Whether to hold an answer back until it has been checked. This browser remembers the choice.
+const patience = {
+  get: () => localStorage.getItem("wait_for_check") === "yes",
+  set: (wait) => localStorage.setItem("wait_for_check", wait ? "yes" : "no"),
+};
+
 async function send(path, { method = "GET", body } = {}) {
   const isForm = body instanceof FormData;
   const headers = { Authorization: `Bearer ${session.get()?.access_token ?? ""}` };
@@ -365,10 +371,13 @@ function askPage(page) {
       question.focus();
     }),
   }, question, el("button", { className: "main" }, "Ask"));
+  const wait = el("label", { className: "tick" }, el("input", {
+    type: "checkbox", checked: patience.get(), onchange: (event) => patience.set(event.target.checked),
+  }), "Wait for the check before showing an answer (takes longer)");
   page.replaceChildren(
     el("div", {}, el("h1", {}, "What do you need to know?"),
       el("p", { className: "quiet" }, "Press a number in an answer to see the passage behind it. You can ask on about an answer.")),
-    earlier(show), talk, fresh, choice.box, form);
+    earlier(show), talk, fresh, choice.box, wait, form);
   update();
   question.focus();
 }
@@ -377,7 +386,8 @@ async function ask(question, answer, article) {
   let written = "";
   let citations = [];
   let message;
-  const body = { question, conversation_id: conversation, filters: chosenFilters() };
+  const wait = patience.get();
+  const body = { question, conversation_id: conversation, filters: chosenFilters(), wait_for_check: wait };
   for await (const [name, data] of streamed(await request("chat", { method: "POST", body }))) {
     if (name === "start") {
       message = data.message_id;
@@ -385,10 +395,15 @@ async function ask(question, answer, article) {
       if (talk.contains(article)) conversation = data.conversation_id;
       if (data.understood_as) answer.before(showUnderstood(data.understood_as));
     }
-    if (name === "token") answer.textContent = written += data.text;
+    if (name === "token") {
+      if (!written) answer.before(showLabel("unchecked", "Not checked yet", "It's still being compared with your documents."));
+      answer.textContent = written += data.text;
+    }
     if (name === "citations") {
       ({ citations } = data);
-      if (citations.length) answer.append(el("div", { className: "quiet small" }, "Checking this against the documents…"));
+      if (wait && citations.length) {
+        answer.replaceChildren(el("span", { className: "quiet" }, "The answer is written. Checking it against your documents before showing it…"));
+      }
     }
     if (name === "error") throw new Error(data.message);
     if (name === "done") {
@@ -399,11 +414,13 @@ async function ask(question, answer, article) {
   throw new Error("The answer was cut off. Try again.");
 }
 
-// Fills in the answer, and returns what comes under it.
+// Fills in the answer with its label above it, and returns what comes under it.
 function showAnswer(answer, { id, answer: text, status, citations, groundedness, unsupported, rating }) {
   const sources = el("div", { className: "sources" });
+  $(".label", answer.parentElement)?.remove();
+  if (status === "answered") answer.before(showCheck(groundedness));
   answer.replaceChildren(...withMarkers(text, citations, sources));
-  return [sources, showCheck({ status, groundedness, unsupported }), rate(id, rating)];
+  return [sources, unsupported?.length ? showUnsupported(unsupported) : "", rate(id, rating)];
 }
 
 function showUnderstood(question) {
@@ -460,20 +477,21 @@ function rate(message_id, rating) {
   return el("div", { className: "rate" }, el("div", { className: "row" }, el("span", { className: "quiet small" }, "Was this helpful?"), yes, no, thanks), why);
 }
 
-// Every answer is compared with the passages it cites, after it has been written.
-function showCheck({ status, groundedness, unsupported }) {
-  if (status !== "answered") return "";
-  if (groundedness === null) return el("p", { className: "quiet small" }, "This answer couldn't be checked against the documents just now.");
-  if (groundedness === 1) return "";
-  if (!unsupported) { // an earlier answer: only how much of it was backed up is kept
-    return el("div", { className: "warning", role: "note" },
-      el("strong", {}, "Check this before you rely on it"),
-      el("p", {}, "The passages behind this answer don't clearly say all of it."));
-  }
+// Every answer is compared with the passages it cites, after it has been written. The label above it says how that went.
+function showCheck(groundedness) {
+  if (groundedness === null) return showLabel("unchecked", "Not checked", "It wasn't compared with your documents. Read the passages before you rely on it.");
+  if (groundedness < 1) return showLabel("doubtful", "Check this first", "The passages don't clearly say all of it.");
+  return showLabel("checked", "Checked", "An automatic check found all of it in the passages.");
+}
+
+function showLabel(kind, state, meaning) {
+  return el("p", { className: `label ${kind}`, role: "status" }, el("strong", {}, state), " ", meaning);
+}
+
+function showUnsupported(statements) {
   return el("div", { className: "warning", role: "note" },
-    el("strong", {}, "Check this before you rely on it"),
     el("p", {}, "The passages behind this answer don't clearly say:"),
-    el("ul", {}, unsupported.map((statement) => el("li", {}, statement))));
+    el("ul", {}, statements.map((statement) => el("li", {}, statement))));
 }
 
 function withMarkers(text, citations, sources) {

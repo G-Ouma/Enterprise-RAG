@@ -44,7 +44,7 @@ class Verdict(BaseModel):
 
 @dataclass
 class Check:
-    groundedness: float | None = None  # share of the statements that the sources support; None if it couldn't be checked
+    groundedness: float | None = None  # share of the statements that the sources support; None if nothing was checked
     unsupported: list[str] = field(default_factory=list)
     is_a_refusal: bool = False  # it says at length that the documents don't answer the question
     usage: ai.Usage = field(default_factory=ai.Usage)
@@ -93,7 +93,7 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage]) -> C
     check = Check(usage=usage)
     if verdict and not verdict.answers_something:
         check.is_a_refusal = True
-    elif verdict:
+    elif verdict and verdict.statements:  # without any, nothing was compared, so it mustn't pass for checked
         check.unsupported = [statement.statement for statement in verdict.statements if not statement.supported]
-        check.groundedness = 1 - len(check.unsupported) / len(verdict.statements) if verdict.statements else 1.0
+        check.groundedness = 1 - len(check.unsupported) / len(verdict.statements)
     return check

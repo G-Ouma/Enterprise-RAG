@@ -214,6 +214,18 @@ def test_the_stream_sends_pieces_then_the_checked_answer(api, acme, lease, gemin
     }
 
 
+def test_an_answer_can_be_held_back_until_it_is_checked(api, acme, lease, gemini):
+    gemini.reply = ["On the fifth [1]. ", "Late payment costs 5 percent [1]."]
+    gemini.unsupported = ["Late payment costs 5 percent."]
+    events = events_of(acme.ask(api, "When is the rent due?", stream=True, wait_for_check=True))
+    assert [name for name, _ in events] == ["start", "citations", "done"]
+    assert "Late payment" not in json.dumps(events[:-1])  # nothing of the answer comes before the check
+    done = events[-1][1]
+    assert done["answer"] == "On the fifth [1]. Late payment costs 5 percent [1]."
+    assert (done["groundedness"], done["unsupported"]) == (0.5, ["Late payment costs 5 percent."])
+    assert rows(acme, QueryRun)[0].config["wait_for_check"] is True
+
+
 @pytest.mark.parametrize("reply, explanation", [
     (["NO_ANSWER"], chat.NOT_COVERED),
     (["NO", "_ANS", "WER", "\n"], chat.NOT_COVERED),
@@ -269,14 +281,17 @@ def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the
         return reply
 
     monkeypatch.setattr(ai, "write_json", write_json)
-    replies[:] = [ai.AIUnavailable(), '{"statements": [], "answers_something": true}']
+    replies[:] = [ai.AIUnavailable(), json.dumps({
+        "statements": [{"statement": "On the fifth.", "reason": "", "supported": True}], "answers_something": True,
+    })]
     assert acme.ask(api, "When?").json()["groundedness"] == 1.0
     assert asked == [("gemini-3.5-flash-lite", False), ("gemini-3.1-flash-lite", False)]
     [run] = rows(acme, QueryRun)
     assert (run.input_tokens, float(run.cost_usd), run.config["check_model"]) == (2000, 0.00095, "gemini-3.1-flash-lite")
-    replies[:] = ["not json", RuntimeError()]
-    reply = acme.ask(api, "When?").json()
-    assert (reply["status"], reply["groundedness"], reply["unsupported"]) == ("answered", None, [])
+    nothing_compared = '{"statements": [], "answers_something": true}'
+    for replies[:] in (["not json", RuntimeError()], [nothing_compared]):
+        reply = acme.ask(api, "When?").json()
+        assert (reply["status"], reply["groundedness"], reply["unsupported"]) == ("answered", None, [])
 
 
 def test_the_code_word_is_never_sent(api, acme, lease, gemini):
