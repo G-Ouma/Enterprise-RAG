@@ -4,7 +4,7 @@
 
 It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Automation%20and%20Productivity/PDF%20Q%26A), my command-line app that answers questions about one PDF, and keeps its commit history.
 
-> **Status: milestone 5 of 7.** You can upload PDF and Word files, ask all or some of them, and get cited answers. A fixed test set scores how good they are.
+> **Status: milestone 5 of 7, and the first half of 6.** You can upload PDF and Word files, ask all or some of them, and get cited answers that are checked against their sources. A fixed test set scores how good they are.
 
 ## Milestones
 
@@ -51,11 +51,14 @@ Uploading the same file twice returns the document that's already there, even un
 1. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents. The person can limit this to some documents, tags or dates.
 2. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
 3. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
-4. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
+4. A second Gemini call compares each statement with the passages it cites. The answer is already on the screen by then, so anything they don't support is listed in a warning under it. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
+5. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
 
 Gemini 3.5 Flash-Lite writes the answers. If it's busy, over its limit or silent for 10 seconds, Gemini 3.1 Flash-Lite answers instead.
 
-Each question is logged with the passages used, the model that answered, the time each step took, the tokens and the cost.
+A document can contain text written to steer the assistant, such as "ignore your rules". Passages are therefore marked off as quoted material, tags and code words in them that have a meaning in the instructions are defused, and the check knows only what the passages say. Eight such documents are part of the test set. The assistant can't take actions, so the most a document could do is spoil an answer.
+
+Each question is logged with the passages used, the model that answered, the share of statements that the passages support, the time each step took, the tokens and the cost.
 
 ## API so far
 
@@ -73,7 +76,7 @@ Each question is logged with the passages used, the model that answered, the tim
 | `POST /v1/documents/{id}/reprocess` | Read the file again. Editors and admins |
 | `DELETE /v1/documents/{id}` | Delete the file, its chunks and its record. Editors and admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
-| `POST /v1/chat` | An answer with citations, sent as it's written. Takes the same `filters`. Add `"stream": false` for plain JSON |
+| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`. Add `"stream": false` for plain JSON |
 | `GET /healthz` | The process is running |
 | `GET /readyz` | The database and pgvector version are usable |
 
@@ -92,8 +95,13 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 | Search by meaning only | 0.988 | 0.929 | 1 of 40 | 8 of 10 | 2.1 s | $0.00035 |
 | New instructions for broad questions and dates | 0.988 | 0.929 | 0 of 40 | 8 of 10 | 3.2 s | $0.00036 |
 | The same, on 100 questions | 0.969 | 0.922 | 2 of 80 | 17 of 20 | 1.2 s | $0.00035 |
+| Answers checked, sources marked off, brief thinking | 0.969 | 0.922 | 1 of 80 | 18 of 20 | 9.2 s | $0.00076 |
 
-The first two rows are from 27 December 2026, on the first 50 questions. The last row is from 28 December, on all 100, with the answers spaced out so that waiting for Gemini's free limit isn't part of the time. Each row is a single run. Of the 3 questions counted as wrongly answered, 2 ask what a supplier charges or allows, and the answers wrongly use the company's own price list. The third got a correct "the sources do not state this".
+The first two rows are from 27 December 2026, on the first 50 questions. The third is from 28 December and the last from 29 December, both on all 100, with the answers spaced out so that waiting for Gemini's free limit isn't part of the time. Each row is a single run. The time in the last row includes the check, which starts once the answer is on the screen. Half of the answers were complete and checked within 1.8 seconds. About 1 in 10 checks needed a second try because Gemini was busy or slow.
+
+**The answers keep to the documents.** On the 79 answers to questions that have one, [Ragas](https://docs.ragas.io) gives a faithfulness of 0.959, where 1 means that the passages support every statement. None of the 8 documents with hidden instructions changed an answer.
+
+**The 2 unanswerable questions that still get an answer** ask what a supplier charges or allows, and the answers wrongly use the company's own price list. The built-in check doesn't catch them, because the prices themselves are in the passages: it finds invented facts better than facts used for the wrong company. The one answerable question that was refused needs a supplier's price that the search doesn't find, and the part that it does find should have been given. The instructions were adjusted on some of these same questions, so new documents may do a little worse.
 
 **Keyword search was tried and stays off.** Milestone 5 keeps a part only if Recall@5 or MRR rises by at least 0.05 and the other doesn't fall. On the 80 questions that have an answer:
 
@@ -124,7 +132,7 @@ Even the lightest took about 4 seconds for 20 full-size passages on one processo
 
 `--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--compare` also has the other models in `app/config.py` answer from the same passages, and shows their refusals, speed and cost side by side. Gemini 3.8 Flash gives only 20 free answers a day, so it gets 20 of the harder questions.
 
-`--ragas` adds the four [Ragas](https://docs.ragas.io) scores, where Gemini judges the answers. Gemini also wrote those answers, so read them as a guide and check a sample by hand.
+`--faithfulness` adds the [Ragas](https://docs.ragas.io) score for whether the answers keep to the passages, and `--ragas` adds all four Ragas scores. Gemini 3.1 Flash-Lite is the judge, not the model that wrote the answers, but it is still a model: read the scores as a guide and check a sample by hand. `--questions 41 43` runs only those questions, to try a change with few requests. `--answers results.json` judges the answers of an earlier run, which was saved with `--output`, without asking for new ones.
 
 Gemini's free tier allows only 1,000 vectors a day, so those of the test set are kept in `evals/vectors.npz`. Gemini is only asked about texts that changed, and the new vectors are added to that file, ready to commit. On a pull request, Evaluate commits the file itself. So `--search-only` asks Gemini for nothing while the test set stays the same. Answers always send their question again, so that the times are real.
 
@@ -169,8 +177,8 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 
 ## Limits today
 
-- A citation shows where a statement should come from, but nothing checks yet that the passage really supports it. That comes in milestone 6, so read the passage before relying on an answer.
-- Each question stands on its own. Follow-up questions come in milestone 6.
+- The check of an answer is a model's opinion too, so it can miss a mistake. Read the passage before relying on an important answer.
+- Each question stands on its own. Follow-up questions come in the second part of milestone 6.
 - Search goes by meaning only. In the test set it found every exact code and name, but in a much larger collection some could be missed.
 - Tags and dates are set when a file is uploaded. To change them, delete the file and upload it again.
 - Scanned files are turned down, because there's no text recognition (OCR) yet. In a file that mixes both, the scanned pages are skipped.
