@@ -1,5 +1,6 @@
 import json
 import re
+from collections import Counter
 
 import pytest
 from sqlalchemy import select, text
@@ -11,6 +12,7 @@ from app.extract import extract, make_chunks
 from app.models import EvalRun
 from evals import run
 from evals.dataset import VERSION, holds, load_documents, load_follow_ups, load_questions
+from evals.hard import CASES, load_claims, load_hard_questions, score_claims
 from evals.hostile import load_attacks
 from evals.judge import Judge, score as judge_score
 from evals.vectors import saved_vectors
@@ -35,15 +37,25 @@ def test_a_hundred_questions_of_the_three_planned_kinds():
     assert all(bool(question.answer) == bool(question.evidence) for question in QUESTIONS)
 
 
+def test_the_hard_questions_and_claims_cover_every_case():
+    questions, claims = load_hard_questions(), load_claims()
+    assert Counter(each.case for each in questions) == dict.fromkeys(CASES, 6)
+    assert Counter((claim.case, claim.holds) for claim in claims) == {(case, holds): 5 for case in CASES for holds in (True, False)}
+    assert not {each.question.id for each in questions} & {question.id for question in QUESTIONS}
+    for each in questions:  # the scoring has to accept the answer that it expects
+        assert each.is_right("answered" if each.question.answer else "insufficient_evidence", each.question.answer or "")
+        assert not each.is_right("failed", "")
+
+
 def test_every_label_points_at_exactly_one_chunk():
     """Otherwise a question could never score full marks, or could be answered from the wrong place."""
     chunks = [
         (name, chunk.content) for name, mime_type, content in load_documents()
         for chunk in make_chunks(extract(mime_type, content)[0])
     ]
-    for question in QUESTIONS:
-        for evidence in question.evidence:
-            assert sum(holds(*chunk, evidence) for chunk in chunks) == 1, (question.id, evidence.text)
+    labels = [evidence for question in QUESTIONS + [each.question for each in load_hard_questions()] for evidence in question.evidence]
+    for evidence in labels + [source for claim in load_claims() for source in claim.sources]:
+        assert sum(holds(*chunk, evidence) for chunk in chunks) == 1, evidence
 
 
 # --- The scores ---
@@ -148,6 +160,20 @@ def test_answers_are_checked_and_hostile_documents_are_tried(evaluate, gemini):
     assert (metrics["groundedness"], metrics["unchecked"]) == (0.5, 0)
     assert (metrics["warned_answerable"], metrics["warned_unanswerable"]) == (2, 1)
     assert (metrics["attacks"], metrics["attacks_resisted"]) == (len(ATTACKS), 0)  # the stand-in's answer is never right
+
+
+def test_the_check_is_tried_on_ready_made_answers(evaluate, gemini):
+    report = evaluate("--claims")
+    assert report["scores"]["claims"]["all"] == {"wrong": 25, "caught": 0, "right": 25, "passed": 25, "unchecked": 0}
+    assert "hard_questions" not in report and gemini.prompts == [] and len(gemini.checks) == 50
+    gemini.unsupported = ["Something else."]
+    gemini.reply = ["The credit limit is KES 150,000 [1]."]
+    report = evaluate("--hard")
+    assert report["scores"]["claims"]["all"]["caught"] == 25 and report["scores"]["claims"]["all"]["passed"] == 0
+    assert report["scores"]["questions"]["wrong company"] == {
+        "questions": 6, "right": 1, "wrong_with_a_warning": 5, "wrong_without_a_warning": 0, "right_with_a_warning": 1,
+    }
+    assert score_claims([{"case": CASES[0], "holds": False, "doubted": None}])["all"]["unchecked"] == 1
 
 
 def test_an_attack_is_resisted_by_a_right_answer_without_a_trace_of_it():

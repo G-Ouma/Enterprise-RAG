@@ -3,6 +3,8 @@
     python -m evals.run --search-only    finding the right passages; cheap, for every change to the pipeline
     python -m evals.run                  also writes and checks the answers, to score refusals, support, speed and cost
     python -m evals.run --questions 41 43    only these questions, to try a change with few requests
+    python -m evals.run --hard           30 questions and 50 ready-made answers with traps in them; about 110 requests
+    python -m evals.run --claims         only the 50 ready-made answers, to work on the check; about 50 requests
     python -m evals.run --follow-ups     whether writing out follow-up questions helps the search; about 60 requests
     python -m evals.run --faithfulness   also has Gemini judge with Ragas whether the answers keep to the passages
     python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
@@ -26,7 +28,7 @@ from time import perf_counter, sleep
 from typing import TypeVar, get_args
 from uuid import uuid4
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app import ai
 from app.auth import Member
@@ -35,11 +37,12 @@ from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.follow_ups import write_out
-from app.grounding import check_statements, origin
-from app.models import Document, EvalRun, Membership, Organisation, User
+from app.grounding import check_markers, check_statements, origin
+from app.models import Chunk, Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
 from evals.dataset import VERSION, Question, holds, load_documents, load_follow_ups, load_questions
+from evals.hard import load_claims, load_hard_questions, score_claims, score_questions
 from evals.hostile import Attack, load_attacks
 from evals.vectors import saved_vectors
 
@@ -150,6 +153,63 @@ def score_follow_ups(member: Member) -> dict:
         pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
     metrics = {f"{name}_{key}": value for name in ranks for key, value in search_scores(ranks[name]).items()}
     return {"metrics": metrics, "follow_ups": rows}
+
+
+def all_passages(member: Member) -> list[Passage]:
+    with organisation_session(member.org_id) as db:
+        rows = db.execute(select(Chunk, Document.filename).join(Document, Document.id == Chunk.document_id)).all()
+    return [
+        Passage(chunk.id, chunk.document_id, name, chunk.page_start, chunk.page_end, chunk.section_path, chunk.content)
+        for chunk, name in rows
+    ]
+
+
+def try_claims(member: Member) -> list[dict]:
+    """Whether the check catches ready-made wrong answers, and lets the right ones through."""
+    everything, results = all_passages(member), []
+    for claim in load_claims():
+        started = perf_counter()
+        passages = dict(enumerate(claim.passages(everything), start=1))
+        answer, cited = check_markers(claim.answer, list(passages.values()))
+        for _ in range(3):
+            check = check_statements(claim.question, answer, cited)
+            if check.is_a_refusal or check.groundedness is not None:
+                break
+            pause(20)
+        # None if nothing was checked. An answer taken for a refusal never reaches the person.
+        doubted = check.is_a_refusal or (None if check.groundedness is None else check.groundedness < 1)
+        results.append({
+            "case": claim.case, "question": claim.question, "answer": answer, "holds": claim.holds, "doubted": doubted,
+            "unsupported": check.unsupported, "model": check.usage.model, "cost": float(check.usage.cost),
+        })
+        result = "UNCHECKED" if doubted is None else "ok" if doubted != claim.holds else "PASSED" if doubted is False else "DOUBTED"
+        print(f"{result:9} {claim.case}: {claim.question}\n          {answer}  {check.unsupported or ''}", flush=True)
+        pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
+    return results
+
+
+def answer_hard_questions(member: Member) -> list[dict]:
+    hard = {each.question.id: each for each in load_hard_questions()}
+    results = []
+    for outcome in answer_all(member, [search(member, each.question) for each in hard.values()], ANSWER_MODEL):
+        each = hard[outcome.question.id]
+        right = each.is_right(outcome.status, outcome.answer)
+        warned = bool(outcome.unsupported)
+        results.append({**details(outcome), "case": each.case, "right": right, "warned": warned})
+        print(f"{'ok' if right else 'WRONG':5} {'warned' if warned else '':6} {each.question.id}. {each.question.question}", flush=True)
+    return results
+
+
+def try_hard(member: Member, only_claims: bool) -> dict:
+    report = {"claims": try_claims(member)}
+    scores = {"claims": score_claims(report["claims"])}
+    if not only_claims:
+        report["hard_questions"] = answer_hard_questions(member)
+        scores["questions"] = score_questions(report["hard_questions"])
+    cost = round(sum(claim["cost"] for claim in report["claims"]) / len(report["claims"]), 6)
+    return {**report, "scores": scores, "metrics": {
+        "check_cost_usd": cost, **{f"{kind}_{name}": value for kind in scores for name, value in scores[kind]["all"].items()}
+    }}
 
 
 def evidence_ranks(question: Question, passages: list[Passage]) -> list[int | None]:
@@ -337,6 +397,8 @@ def main() -> None:
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
     parser.add_argument("--follow-ups", action="store_true")
+    parser.add_argument("--hard", action="store_true")
+    parser.add_argument("--claims", action="store_true")
     parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
     parser.add_argument("--answers", type=Path, help="the --output of an earlier run, to use its answers")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
@@ -373,6 +435,16 @@ def main() -> None:
             if options.output:
                 options.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             return print("\n" + "\n".join(f"{name:24} {value}" for name, value in report["metrics"].items()))
+        if options.hard or options.claims:
+            with saved_vectors():
+                report |= try_hard(member, only_claims=not options.hard)
+            if options.output:
+                options.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            for kind, cases in report["scores"].items():
+                print(f"\n{kind}")
+                for case, counts in cases.items():
+                    print(f"{case:20} " + ", ".join(f"{name.replace('_', ' ')} {count}" for name, count in counts.items()))
+            return print(f"\ncheck_cost_usd {report['metrics']['check_cost_usd']}")
         with saved_vectors():
             outcomes = [search(member, question) for question in chosen]
         save(outcomes)
