@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import auth, chat, documents, search, storage, worker
+from app import auth, chat, conversations, documents, search, storage, worker
 from app.config import jwt_secret, required
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
@@ -40,6 +40,7 @@ app.include_router(auth.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
 app.include_router(search.router, prefix="/v1")
 app.include_router(chat.router, prefix="/v1")
+app.include_router(conversations.router, prefix="/v1")
 
 WEB = Path(__file__).parent / "web"
 app.mount("/web", StaticFiles(directory=WEB), name="web")

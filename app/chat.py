@@ -7,12 +7,15 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import func
 
 from app import ai
 from app.auth import CurrentMember, Member
 from app.config import ANSWER_MODEL, ANSWER_PASSAGES, EMBEDDING_MODEL, SEARCH_MODE
+from app.conversations import CitationOut, own_conversation
 from app.db import organisation_session
 from app.errors import AI_REFUSED, AI_UNAVAILABLE, ApiError
+from app.follow_ups import FollowUp, understand
 from app.grounding import (
     NO_ANSWER, ONLY_MATERIAL, SAME_THING, Check, check_markers, check_statements, list_sources,
 )
@@ -55,24 +58,16 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: Question
+    conversation_id: UUID | None = None  # to ask on in one of your conversations; null starts a new one
     filters: Filters = EVERYTHING
     stream: bool = True
-
-
-class CitationOut(BaseModel):
-    marker: int
-    document_id: UUID
-    document_name: str
-    page_start: int | None
-    page_end: int | None
-    section_path: str | None
-    passage: str  # what the model read, so a person can check it without opening the file
 
 
 class ChatOut(BaseModel):
     conversation_id: UUID
     message_id: UUID
     query_run_id: UUID
+    understood_as: str | None  # a follow-up question, written out in full for the search; null if that wasn't needed
     status: str
     answer: str
     citations: list[CitationOut]
@@ -87,8 +82,13 @@ class ChatOut(BaseModel):
 def chat(body: ChatRequest, member: CurrentMember):
     # Searching first means that a problem there is still an ordinary error, not one inside a stream.
     started = time.perf_counter()
-    passages, retrieval_ms = find(member, body.question, ANSWER_PASSAGES, filters=body.filters)
-    events = Answer(member, body.question, passages, started, retrieval_ms, filters=body.filters).events()
+    follow_up, question = None, body.question
+    if body.conversation_id:
+        follow_up = understand(member, body.conversation_id, question)
+        question = follow_up.question
+    passages, retrieval_ms = find(member, question, ANSWER_PASSAGES, filters=body.filters)
+    answer = Answer(member, question, passages, started, retrieval_ms, filters=body.filters, follow_up=follow_up)
+    events = answer.events()
     if body.stream:
         return StreamingResponse(
             (f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events),
@@ -107,23 +107,26 @@ def chat(body: ChatRequest, member: CurrentMember):
 class Answer:
     def __init__(
         self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int,
-        model: str | None = None, filters: Filters = EVERYTHING,
+        model: str | None = None, filters: Filters = EVERYTHING, follow_up: FollowUp | None = None,
     ):
         self.member, self.question, self.passages, self.started = member, question, passages, started
         # Without a named model, the backup steps in when the usual one is unavailable.
         self.write = ai.write if model else ai.write_with_backup
         self.usage = ai.Usage(model or ANSWER_MODEL)
         self.failure: ai.AIUnavailable | None = None
+        self.follow_up = follow_up
+        self.asked = follow_up.asked if follow_up else question  # in the person's own words
+        self.understood_as = question if question != self.asked else None
         self.run = QueryRun(
-            id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=question, retrieval_ms=retrieval_ms,
-            config={**CONFIG, "filters": filters.used()},
+            id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=self.asked, retrieval_ms=retrieval_ms,
+            config={**CONFIG, "filters": filters.used(), "understood_as": self.understood_as},
         )
-        self.conversation_id, self.message_id = uuid4(), uuid4()
+        self.conversation_id, self.message_id = follow_up.conversation_id if follow_up else uuid4(), uuid4()
 
     def events(self) -> Iterator[tuple[str, dict]]:
         yield "start", {
             "conversation_id": str(self.conversation_id), "message_id": str(self.message_id),
-            "query_run_id": str(self.run.id),
+            "query_run_id": str(self.run.id), "understood_as": self.understood_as,
         }
         if not self.passages:
             yield from self.finish(
@@ -190,17 +193,24 @@ class Answer:
     def save(self, status: str, answer: str, cited: dict[int, Passage], check: Check = Check()) -> None:
         org_id = self.member.org_id
         self.run.total_ms = milliseconds_since(self.started)
-        self.run.input_tokens = self.usage.input_tokens + check.usage.input_tokens
-        self.run.output_tokens = self.usage.output_tokens + check.usage.output_tokens
-        self.run.cost_usd = self.usage.cost + check.usage.cost
+        used = [self.usage, check.usage, *([self.follow_up.usage] if self.follow_up else [])]
+        self.run.input_tokens = sum(usage.input_tokens for usage in used)
+        self.run.output_tokens = sum(usage.output_tokens for usage in used)
+        self.run.cost_usd = sum(usage.cost for usage in used)
         self.run.groundedness = check.groundedness
         self.run.config = {**self.run.config, "answer_model": self.usage.model, "check_model": check.usage.model}
         with organisation_session(org_id) as db:
-            db.add(Conversation(
-                id=self.conversation_id, org_id=org_id, user_id=self.member.user_id, title=self.question[:80]
-            ))
+            if self.follow_up:
+                try:
+                    own_conversation(db, self.member, self.conversation_id, lock=True).updated_at = func.now()
+                except ApiError:  # deleted while the answer was written, so nothing of it should be kept
+                    return
+            else:
+                db.add(Conversation(
+                    id=self.conversation_id, org_id=org_id, user_id=self.member.user_id, title=self.asked[:80]
+                ))
             db.flush()
-            db.add(Message(org_id=org_id, conversation_id=self.conversation_id, role="user", content=self.question))
+            db.add(Message(org_id=org_id, conversation_id=self.conversation_id, role="user", content=self.asked))
             db.flush()
             db.add(Message(
                 id=self.message_id, org_id=org_id, conversation_id=self.conversation_id, role="assistant",

@@ -124,6 +124,8 @@ class StandInGemini:
         self.checks = []  # what the checker was asked
         self.unsupported = []  # what it finds wrong, besides one statement that is right
         self.answers_something = True
+        self.conversations = []  # what a follow-up question was written out from
+        self.full_question = "When is the rent for the office due?"
         self.error = None  # raised by every call
         self.error_while_writing = None  # raised after the reply
 
@@ -152,6 +154,9 @@ class StandInGemini:
 
 
     def write_json(self, prompt, schema, system=None, usage=None, patient=True):
+        if "question" in schema["properties"]:
+            self.conversations.append(prompt)
+            return json.dumps({"question": self.full_question})
         self.checks.append(prompt)
         statements = [("It is in the source.", True), *((statement, False) for statement in self.unsupported)]
         return json.dumps({"statements": [

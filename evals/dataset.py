@@ -40,6 +40,20 @@ def load_questions() -> list[Question]:
     return [Question(**{**row, "evidence": tuple(Evidence(**item) for item in row["evidence"])}) for row in rows]
 
 
+@dataclass(frozen=True)
+class FollowUp:
+    asked: str
+    answered: str
+    then: str  # the follow-up, which makes little sense by itself
+    means: Question  # one of the hundred, which has its evidence
+
+
+def load_follow_ups() -> list[FollowUp]:
+    questions = {question.id: question for question in load_questions()}
+    rows = json.loads((HERE / "follow_ups.json").read_text(encoding="utf-8"))
+    return [FollowUp(**{**row, "means": questions[row["means"]]}) for row in rows]
+
+
 def load_documents() -> list[tuple[str, str, bytes]]:
     """Name, type and content of each file. They are kept as text, so that a change to one is easy to review."""
     documents = []

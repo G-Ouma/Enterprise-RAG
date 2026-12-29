@@ -1,0 +1,22 @@
+[
+  {"asked": "How long do we have to pay Mwea Rice Growers?", "answered": "Within 30 days of receiving a correct invoice.", "then": "And Coastal Edible Oils?", "means": 2},
+  {"asked": "What interest does Mwea Rice Growers charge when we pay late?", "answered": "1.5 percent a month.", "then": "What about Meru Lentil Traders?", "means": 5},
+  {"asked": "How long do we have to pay Kitui Bean Farmers?", "answered": "Within 14 days of receiving a correct invoice.", "then": "Which day do they deliver?", "means": 6},
+  {"asked": "How quickly do we have to inspect a delivery from Mwea Rice Growers?", "answered": "Within 48 hours.", "then": "Is it the same for Mombasa Grain Importers?", "means": 7},
+  {"asked": "How long does the Highland Packaging agreement run?", "answered": "It renews by itself unless one side gives notice.", "then": "How much notice do we need to give to stop that?", "means": 9},
+  {"asked": "Where do disputes with Mwea Rice Growers go?", "answered": "First to a meeting of both managers, and then to arbitration in Nairobi.", "then": "and with Nyanza Sugar Mills?", "means": 10},
+  {"asked": "How many days of annual leave do permanent staff get now?", "answered": "24 working days a year.", "then": "What was it in the 2023 handbook?", "means": 11},
+  {"asked": "What is the most I can spend on a hotel in Kisumu?", "answered": "KES 6,500 a night.", "then": "And in Mombasa?", "means": 13},
+  {"asked": "Can I fly business class to Kampala?", "answered": "No. Business class is only allowed on flights longer than eight hours.", "then": "To London then?", "means": 14},
+  {"asked": "What does code BN-300 cost now?", "answered": "Yellow beans, code BN-300, cost KES 4,300 for 25 kg.", "then": "And BN-320?", "means": 22},
+  {"asked": "What do we charge to deliver to Kisumu?", "answered": "KES 2,400, and it takes two working days.", "then": "Eldoret?", "means": 24},
+  {"asked": "What does SG-140 cost now?", "answered": "Brown sugar, code SG-140, costs KES 2,980 for 20 packets of 1 kg.", "then": "How many layers of it can I put on a pallet?", "means": 25},
+  {"asked": "What does BN-340 cost now?", "answered": "Red lentils, code BN-340, cost KES 2,240 for 10 kg.", "then": "How warm may it get where we keep them?", "means": 26},
+  {"asked": "How many days of annual leave do permanent staff get now?", "answered": "24 working days a year.", "then": "Where do we gather if there is a fire?", "means": 27},
+  {"asked": "What does a customer have to send when goods arrive broken?", "answered": "A photo of the damage.", "then": "How soon do they have to tell us?", "means": 30},
+  {"asked": "What does E-2047 mean?", "answered": "The shelf is locked for counting. Wait until the count is closed, normally within 20 minutes.", "then": "And what do I do about 3009?", "means": 52},
+  {"asked": "Where is TF-0410 kept?", "answered": "At packing table 5 in the Thika warehouse.", "then": "When is TF-0205 due for its next service?", "means": 54},
+  {"asked": "What happened in INC-25-070?", "answered": "The weighbridge showed 600 kg too much for a week, so three suppliers were overpaid.", "then": "How much did we lose in number 104 of that year?", "means": 59},
+  {"asked": "What is the credit limit of AC-10481?", "answered": "KES 40,000. The account belongs to Neema Butchery in Thika.", "then": "How long do they have to pay?", "means": 61},
+  {"asked": "Whose buying on credit is frozen because of an unpaid bill?", "answered": "Amani Guest House, until the May invoice is paid.", "then": "When can we deliver to them?", "means": 62}
+]

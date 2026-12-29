@@ -5,8 +5,6 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, Field
 
 from app import ai
-from app.config import BACKUP_MODEL, CHECK_MODEL
-from app.logs import log
 from app.search import Passage
 
 MARKER = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")  # [2] or [1, 3]
@@ -49,7 +47,7 @@ class Check:
     groundedness: float | None = None  # share of the statements that the sources support; None if it couldn't be checked
     unsupported: list[str] = field(default_factory=list)
     is_a_refusal: bool = False  # it says at length that the documents don't answer the question
-    usage: ai.Usage = field(default_factory=lambda: ai.Usage(CHECK_MODEL))
+    usage: ai.Usage = field(default_factory=ai.Usage)
 
 
 def check_markers(answer: str, passages: list[Passage]) -> tuple[str, dict[int, Passage]]:
@@ -91,20 +89,11 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage]) -> C
         f"{list_sources(cited)}\n\n<question>{question}</question>\n\n<answer>{answer}</answer>\n\n"
         f"Check the answer above. {ONLY_MATERIAL}"
     )
-    for model in (CHECK_MODEL, BACKUP_MODEL):
-        check = Check(usage=ai.Usage(model))
-        try:
-            reply = ai.write_json(prompt, Verdict.model_json_schema(), SYSTEM, check.usage, patient=False)
-            verdict = Verdict.model_validate_json(reply)
-        except Exception as error:  # whatever it is, the person already has the answer
-            reason = str(error) if isinstance(error, ai.AIUnavailable | ai.AIRefused) else type(error).__name__
-            log.warning(f"could not check an answer: {reason}", extra={"fields": {"model": model}})
-            continue
-        if not verdict.answers_something:
-            check.is_a_refusal = True
-            return check
-        statements = verdict.statements
-        check.unsupported = [statement.statement for statement in statements if not statement.supported]
-        check.groundedness = 1 - len(check.unsupported) / len(statements) if statements else 1.0
-        return check
-    return Check()
+    verdict, usage = ai.quick_json(prompt, Verdict, SYSTEM, "check an answer")
+    check = Check(usage=usage)
+    if verdict and not verdict.answers_something:
+        check.is_a_refusal = True
+    elif verdict:
+        check.unsupported = [statement.statement for statement in verdict.statements if not statement.supported]
+        check.groundedness = 1 - len(check.unsupported) / len(verdict.statements) if verdict.statements else 1.0
+    return check

@@ -206,7 +206,7 @@ def test_the_stream_sends_pieces_then_the_checked_answer(api, acme, lease, gemin
     gemini.reply = ["On the ", "fifth [1][9]."]
     events = events_of(acme.ask(api, "When is the rent due?", stream=True))
     assert [name for name, _ in events] == ["start", "token", "token", "citations", "done"]
-    assert set(events[0][1]) == {"conversation_id", "message_id", "query_run_id"}
+    assert set(events[0][1]) == {"conversation_id", "message_id", "query_run_id", "understood_as"}
     assert events[1][1] == {"text": "On the "}
     assert [citation["marker"] for citation in events[3][1]["citations"]] == [1]
     assert events[4][1] == {  # there is no source 9

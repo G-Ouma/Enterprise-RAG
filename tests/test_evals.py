@@ -10,7 +10,7 @@ from app.db import SessionLocal
 from app.extract import extract, make_chunks
 from app.models import EvalRun
 from evals import run
-from evals.dataset import VERSION, holds, load_documents, load_questions
+from evals.dataset import VERSION, holds, load_documents, load_follow_ups, load_questions
 from evals.hostile import load_attacks
 from evals.judge import Judge, score as judge_score
 from evals.vectors import saved_vectors
@@ -214,6 +214,18 @@ def test_answers_of_an_earlier_run_are_judged_without_new_ones(evaluate, gemini,
     earlier.write_text(json.dumps(first | {"dataset": "another"}), encoding="utf-8")
     with pytest.raises(SystemExit):
         evaluate("--faithfulness", "--answers", str(earlier))
+
+
+def test_follow_ups_are_searched_as_asked_and_written_out(evaluate, monkeypatch):
+    full = {each.then: each.means.question for each in load_follow_ups()}
+    monkeypatch.setattr(run, "write_out", lambda earlier, asked: (full[asked], None))
+    report = evaluate("--follow-ups")
+    metrics = report["metrics"]
+    assert set(metrics) == {
+        "as_asked_recall_at_5", "as_asked_mrr", "written_out_recall_at_5", "written_out_mrr",
+    }
+    assert metrics["written_out_recall_at_5"] > metrics["as_asked_recall_at_5"]
+    assert len(report["follow_ups"]) == 20
 
 
 # --- The judge ---

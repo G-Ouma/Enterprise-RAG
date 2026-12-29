@@ -106,7 +106,7 @@ async function* streamed(response) {
 
 function showWelcome(isNew = false) {
   clearTimeout(refresh);
-  talk.replaceChildren(); // the next person to sign in may be someone else
+  startOver(); // the next person to sign in may be someone else
   forgetChoices();
   $("#app").hidden = true;
   const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
@@ -131,6 +131,12 @@ function showWelcome(isNew = false) {
 // --- Ask ---
 
 const talk = el("div", { className: "talk" }); // kept while you visit the Documents page
+let conversation = null; // the one that the next question belongs to
+
+function startOver() {
+  conversation = null;
+  talk.replaceChildren();
+}
 
 // The choice of documents also stays while you visit the Documents page.
 const chosen = { document_ids: new Set(), tags: new Set(), date_from: "", date_to: "" };
@@ -216,10 +222,86 @@ function chooser() {
   return { box, describe: () => describeChoices(names) };
 }
 
+// The box with the conversations you had before. It asks for them when you open it.
+function earlier(show) {
+  const list = el("div", { className: "stack" });
+  const add = async (cursor = "") => {
+    const { items, next_cursor } = await api(`conversations?limit=20${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+    if (!cursor) list.replaceChildren(items.length ? el("ul", { className: "earlier" }) : el("p", { className: "quiet small" }, "Nothing yet."));
+    $("ul", list)?.append(...items.map(entry));
+    if (next_cursor) {
+      list.append(el("button", {
+        type: "button", className: "plain small",
+        onclick: action(async (button) => {
+          await add(next_cursor);
+          button.remove();
+        }),
+      }, "Show more"));
+    }
+  };
+  const entry = ({ id, title, updated_at }) => {
+    const row = el("li", {},
+      el("button", {
+        type: "button", className: "plain",
+        onclick: action(async () => {
+          show(await api(`conversations/${id}`));
+          box.open = false;
+        }),
+      }, title),
+      el("span", { className: "quiet small" }, new Date(updated_at).toLocaleDateString(undefined, { dateStyle: "medium" })),
+      el("button", {
+        type: "button", className: "plain small bad",
+        onclick: action(async (button) => {
+          if (button.textContent === "Delete") {
+            button.textContent = "Press again to delete";
+            return;
+          }
+          await api(`conversations/${id}`, { method: "DELETE" });
+          row.remove();
+          if (conversation === id) show(null);
+        }),
+      }, "Delete"));
+    return row;
+  };
+  const box = el("details", {
+    className: "chooser",
+    ontoggle: () => {
+      if (!box.open) return;
+      list.replaceChildren(el("p", { className: "quiet small" }, "Loading…"));
+      add().catch((error) => {
+        box.open = false;
+        notify(error.message);
+      });
+    },
+  }, el("summary", {}, "Earlier conversations"), list);
+  return box;
+}
+
 function askPage(page) {
   const choice = chooser();
+  const fresh = el("button", {
+    type: "button", className: "plain",
+    onclick: () => {
+      show(null);
+      question.focus();
+    },
+  }, "New conversation");
+  const update = () => {
+    fresh.hidden = !talk.childElementCount;
+    question.placeholder = talk.childElementCount ? "Ask on, or start a new conversation for something else" : "Ask about your documents";
+  };
+  // Puts an earlier conversation on the page, or none.
+  const show = (found) => {
+    startOver();
+    if (found) {
+      conversation = found.id;
+      talk.append(...pastExchanges(found.messages));
+      talk.lastElementChild?.scrollIntoView({ block: "center" });
+    }
+    update();
+  };
   const question = el("textarea", {
-    required: true, maxLength: 2000, "aria-label": "Your question", placeholder: "Ask about your documents",
+    required: true, maxLength: 2000, "aria-label": "Your question", 
     onkeydown: (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
@@ -237,12 +319,14 @@ function askPage(page) {
       const article = el("article", {}, el("p", { className: "asked" }, asked),
         only && el("p", { className: "quiet small" }, `Only searched ${only}`), answer);
       talk.append(article);
+      update();
       article.scrollIntoView({ block: "center" });
       question.value = "";
       try {
         await ask(asked, answer, article);
       } catch (error) {
         article.remove();
+        update();
         if (!question.value) question.value = asked;
         throw error;
       }
@@ -251,15 +335,24 @@ function askPage(page) {
   }, question, el("button", { className: "main" }, "Ask"));
   page.replaceChildren(
     el("div", {}, el("h1", {}, "What do you need to know?"),
-      el("p", { className: "quiet" }, "Press a number in an answer to see the passage behind it. Each question stands on its own for now.")),
-    talk, choice.box, form);
+      el("p", { className: "quiet" }, "Press a number in an answer to see the passage behind it. You can ask on about an answer.")),
+    earlier(show), talk, fresh, choice.box, form);
+  update();
   question.focus();
 }
 
 async function ask(question, answer, article) {
   let written = "";
   let citations = [];
-  for await (const [name, data] of streamed(await request("chat", { method: "POST", body: { question, filters: chosenFilters() } }))) {
+  let message;
+  const body = { question, conversation_id: conversation, filters: chosenFilters() };
+  for await (const [name, data] of streamed(await request("chat", { method: "POST", body }))) {
+    if (name === "start") {
+      message = data.message_id;
+      // The person may have opened another conversation in the meantime.
+      if (talk.contains(article)) conversation = data.conversation_id;
+      if (data.understood_as) answer.before(showUnderstood(data.understood_as));
+    }
     if (name === "token") answer.textContent = written += data.text;
     if (name === "citations") {
       ({ citations } = data);
@@ -267,20 +360,84 @@ async function ask(question, answer, article) {
     }
     if (name === "error") throw new Error(data.message);
     if (name === "done") {
-      const sources = el("div", { className: "sources" });
-      answer.replaceChildren(...withMarkers(data.answer, citations, sources));
-      article.append(sources, showCheck(data));
+      article.append(...showAnswer(answer, { ...data, citations, id: message }));
       return;
     }
   }
   throw new Error("The answer was cut off. Try again.");
 }
 
+// Fills in the answer, and returns what comes under it.
+function showAnswer(answer, { id, answer: text, status, citations, groundedness, unsupported, rating }) {
+  const sources = el("div", { className: "sources" });
+  answer.replaceChildren(...withMarkers(text, citations, sources));
+  return [sources, showCheck({ status, groundedness, unsupported }), rate(id, rating)];
+}
+
+function showUnderstood(question) {
+  return el("p", { className: "quiet small" }, `Understood as: ${question}`);
+}
+
+function pastExchanges(messages) {
+  const articles = [];
+  for (const message of messages) {
+    if (message.role === "user") {
+      articles.push(el("article", {}, el("p", { className: "asked" }, message.content)));
+      continue;
+    }
+    const answer = el("div", { className: "answer" });
+    const article = articles.at(-1);
+    if (message.understood_as) article.append(showUnderstood(message.understood_as));
+    article.append(answer);
+    if (message.status === "failed") answer.append(el("span", { className: "quiet" }, "This question didn't get an answer. Ask it again."));
+    else article.append(...showAnswer(answer, { ...message, answer: message.content }));
+  }
+  return articles;
+}
+
+// "Was this helpful?" After a no, there's room to say what was wrong.
+function rate(message_id, rating) {
+  const why = el("form", {
+    className: "row", hidden: true,
+    onsubmit: action(async (form) => {
+      await say(-1, form.elements.comment.value);
+      why.hidden = true;
+      thanks.hidden = false;
+    }),
+  }, el("label", {}, "What was wrong? (optional)", el("input", { name: "comment", maxLength: 2000 })), el("button", {}, "Send"));
+  const thanks = el("span", { className: "quiet small", role: "status", hidden: true }, "Thank you.");
+  const say = async (value, comment = null) => {
+    await api("feedback", { method: "POST", body: { message_id, rating: value, comment } });
+    mark(value);
+  };
+  const choice = (value, label) => el("button", {
+    type: "button", className: "plain small",
+    onclick: action(async () => {
+      await say(value);
+      why.hidden = value > 0;
+      thanks.hidden = value < 0;
+    }),
+  }, label);
+  const yes = choice(1, "Yes");
+  const no = choice(-1, "No");
+  const mark = (value) => {
+    yes.setAttribute("aria-pressed", String(value === 1));
+    no.setAttribute("aria-pressed", String(value === -1));
+  };
+  mark(rating);
+  return el("div", { className: "rate" }, el("div", { className: "row" }, el("span", { className: "quiet small" }, "Was this helpful?"), yes, no, thanks), why);
+}
+
 // Every answer is compared with the passages it cites, after it has been written.
 function showCheck({ status, groundedness, unsupported }) {
   if (status !== "answered") return "";
   if (groundedness === null) return el("p", { className: "quiet small" }, "This answer couldn't be checked against the documents just now.");
-  if (!unsupported.length) return "";
+  if (groundedness === 1) return "";
+  if (!unsupported) { // an earlier answer: only how much of it was backed up is kept
+    return el("div", { className: "warning", role: "note" },
+      el("strong", {}, "Check this before you rely on it"),
+      el("p", {}, "The passages behind this answer don't clearly say all of it."));
+  }
   return el("div", { className: "warning", role: "note" },
     el("strong", {}, "Check this before you rely on it"),
     el("p", {}, "The passages behind this answer don't clearly say:"),
@@ -316,8 +473,8 @@ function where({ document_name, page_start, section_path }) {
 function showSource(citation) {
   return el("div", { className: "source", "data-marker": String(citation.marker) },
     el("strong", { className: "small" }, `${citation.marker}. ${where(citation)}`),
-    el("blockquote", {}, citation.passage),
-    openButton(citation.document_id, citation.page_start ? `Open at page ${citation.page_start}` : "Download the file", citation.page_start));
+    el("blockquote", {}, citation.passage ?? "This passage is no longer there, because the document was read again or deleted."),
+    citation.document_id && openButton(citation.document_id, citation.page_start ? `Open at page ${citation.page_start}` : "Download the file", citation.page_start));
 }
 
 function openButton(documentId, label, page) {
