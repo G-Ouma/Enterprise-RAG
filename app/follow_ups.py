@@ -43,14 +43,18 @@ def understand(member: Member, conversation_id: UUID, asked: str) -> FollowUp:
         own_conversation(db, member, conversation_id)
         # A question that failed has an empty answer.
         earlier = [(message.role, message.content) for message in messages_of(db, conversation_id, MESSAGES) if message.content]
-    if not earlier:
-        return FollowUp(conversation_id, asked, asked, ai.Usage())
+    question, usage = write_out(earlier, asked) if earlier else (asked, ai.Usage())
+    return FollowUp(conversation_id, asked, question, usage)
+
+
+def write_out(earlier: list[tuple[str, str]], asked: str) -> tuple[str, ai.Usage]:
+    """The question in full. Earlier messages come as who said it ("user" or "assistant") and what."""
     written, usage = ai.quick_json(make_prompt(earlier, asked), FullQuestion, SYSTEM, "write out a follow-up question")
     question = written.question.replace("\0", "").strip()[:2000] if written else ""
     if not question:
         # Not as good, but the question before it usually names the subject.
         question = " ".join([*[content for role, content in earlier if role == "user"][-1:], asked])
-    return FollowUp(conversation_id, asked, question, usage)
+    return question, usage
 
 
 def make_prompt(earlier: list[tuple[str, str]], asked: str) -> str:

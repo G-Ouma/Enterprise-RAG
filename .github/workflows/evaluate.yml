@@ -16,6 +16,10 @@ on:
         description: Only the Ragas score for keeping to the sources (about 170 more Gemini requests)
         type: boolean
         default: false
+      follow_ups:
+        description: Only score the search for follow-up questions (about 60 Gemini requests)
+        type: boolean
+        default: false
       questions:
         description: Only these questions, such as 41 43 96
         type: string
@@ -31,6 +35,7 @@ on:
       - app/chat.py
       - app/config.py
       - app/extract.py
+      - app/follow_ups.py
       - app/grounding.py
       - app/search.py
       - app/worker.py
@@ -66,7 +71,7 @@ jobs:
       WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:only-for-this-run@localhost:5432/ekis_eval
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # On a pull request, only the search is scored, to keep the cost down.
-      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3} {4}', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '', inputs.answers_from && '--answers earlier/results.json' || '') }}
+      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3} {4} {5}', inputs.follow_ups && '--follow-ups' || '', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '', inputs.answers_from && '--answers earlier/results.json' || '') }}
     steps:
       - name: Look for the key
         id: key

@@ -3,6 +3,7 @@
     python -m evals.run --search-only    finding the right passages; cheap, for every change to the pipeline
     python -m evals.run                  also writes and checks the answers, to score refusals, support, speed and cost
     python -m evals.run --questions 41 43    only these questions, to try a change with few requests
+    python -m evals.run --follow-ups     whether writing out follow-up questions helps the search; about 60 requests
     python -m evals.run --faithfulness   also has Gemini judge with Ragas whether the answers keep to the passages
     python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
     python -m evals.run --compare        also has the other models answer, from the same passages
@@ -33,11 +34,12 @@ from app.chat import CONFIG, Answer
 from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
+from app.follow_ups import write_out
 from app.grounding import check_statements, origin
 from app.models import Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
-from evals.dataset import VERSION, Question, holds, load_documents, load_questions
+from evals.dataset import VERSION, Question, holds, load_documents, load_follow_ups, load_questions
 from evals.hostile import Attack, load_attacks
 from evals.vectors import saved_vectors
 
@@ -132,6 +134,22 @@ def search(member: Member, question: Question) -> Outcome:
         }
     ranks = {mode: evidence_ranks(question, passages) for mode, passages in found.items()}
     return Outcome(question, found[SEARCH_MODE], ranks[SEARCH_MODE], ranks)
+
+
+def score_follow_ups(member: Member) -> dict:
+    """Search for each follow-up question twice: as it was asked, and written out in full."""
+    ranks, rows = {"as_asked": [], "written_out": []}, []
+    for each in load_follow_ups():
+        started = perf_counter()
+        full, _ = write_out([("user", each.asked), ("assistant", each.answered)], each.then)
+        rows.append({"asked": each.then, "written_out": full, "means": each.means.question})
+        for name, text in (("as_asked", each.then), ("written_out", full)):
+            ranks[name].append(search(member, replace(each.means, question=text)).evidence_ranks)
+            rows[-1][f"{name}_ranks"] = ranks[name][-1]
+        print(f"{each.then}\n     {full}\n     {ranks['as_asked'][-1]} -> {ranks['written_out'][-1]}", flush=True)
+        pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
+    metrics = {f"{name}_{key}": value for name in ranks for key, value in search_scores(ranks[name]).items()}
+    return {"metrics": metrics, "follow_ups": rows}
 
 
 def evidence_ranks(question: Question, passages: list[Passage]) -> list[int | None]:
@@ -318,6 +336,7 @@ def main() -> None:
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
+    parser.add_argument("--follow-ups", action="store_true")
     parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
     parser.add_argument("--answers", type=Path, help="the --output of an earlier run, to use its answers")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
@@ -349,6 +368,11 @@ def main() -> None:
     with saved_vectors():
         member = set_up()
     try:
+        if options.follow_ups:
+            report |= score_follow_ups(member)
+            if options.output:
+                options.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            return print("\n" + "\n".join(f"{name:24} {value}" for name, value in report["metrics"].items()))
         with saved_vectors():
             outcomes = [search(member, question) for question in chosen]
         save(outcomes)
