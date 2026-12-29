@@ -98,14 +98,16 @@ def chat(body: ChatRequest, member: CurrentMember):
 class Answer:
     def __init__(
         self, member: Member, question: str, passages: list[Passage], started: float, retrieval_ms: int,
-        model: str = ANSWER_MODEL,
+        model: str | None = None,
     ):
         self.member, self.question, self.passages, self.started = member, question, passages, started
-        self.usage = ai.Usage(model)
+        # Without a named model, the backup steps in when the usual one is unavailable.
+        self.write = ai.write if model else ai.write_with_backup
+        self.usage = ai.Usage(model or ANSWER_MODEL)
         self.failure: ai.AIUnavailable | None = None
         self.run = QueryRun(
             id=uuid4(), org_id=member.org_id, user_id=member.user_id, query_text=question, retrieval_ms=retrieval_ms,
-            config={**CONFIG, "answer_model": model},
+            config=CONFIG,
         )
         self.conversation_id, self.message_id = uuid4(), uuid4()
 
@@ -122,7 +124,7 @@ class Answer:
         writing_since = time.perf_counter()
         error = None
         try:
-            for piece in hold_back_no_answer(ai.write(SYSTEM, make_prompt(self.question, self.passages), self.usage)):
+            for piece in hold_back_no_answer(self.write(SYSTEM, make_prompt(self.question, self.passages), self.usage)):
                 written += piece
                 yield "token", {"text": piece}
         except ai.AIUnavailable as unavailable:
@@ -169,6 +171,7 @@ class Answer:
         self.run.total_ms = milliseconds_since(self.started)
         self.run.input_tokens, self.run.output_tokens = self.usage.input_tokens, self.usage.output_tokens
         self.run.cost_usd = self.usage.cost
+        self.run.config = {**CONFIG, "answer_model": self.usage.model}
         with organisation_session(org_id) as db:
             db.add(Conversation(
                 id=self.conversation_id, org_id=org_id, user_id=self.member.user_id, title=self.question[:80]

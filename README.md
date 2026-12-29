@@ -53,7 +53,9 @@ Uploading the same file twice returns the document that's already there, even un
 3. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
 4. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
 
-Each question is logged with the passages used, the time each step took, the tokens and the cost.
+Gemini 3.5 Flash-Lite writes the answers. If it's busy, over its limit or silent for 10 seconds, Gemini 3.1 Flash-Lite answers instead.
+
+Each question is logged with the passages used, the model that answered, the time each step took, the tokens and the cost.
 
 ## API so far
 

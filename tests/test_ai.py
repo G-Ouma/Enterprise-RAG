@@ -1,6 +1,7 @@
 """The real Gemini client, talking to a small stand-in server."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -12,13 +13,19 @@ from app.config import EMBEDDING_SIZE
 @pytest.fixture
 def server(monkeypatch):
     class Handler(BaseHTTPRequestHandler):
+        problems = {}  # by model
         requests, status, size, pieces, limit = [], 200, EMBEDDING_SIZE, [], "PerMinute"
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             Handler.requests.append((self.path, body))
             if "streamGenerateContent" in self.path:
-                return self.stream()
+                problem = Handler.problems.get(self.path.split("/")[-1].split(":")[0])
+                if problem == "silent":
+                    time.sleep(0.5)
+                if not problem or problem == "stops early":
+                    return self.stream(cut=bool(problem))
+                Handler.status = 503
             reply = {"error": {"code": Handler.status, "message": "no", "status": "NO", "details": [
                 {"violations": [{"quotaId": f"EmbedContentRequests{Handler.limit}PerProjectPerModel-FreeTier"}]}
             ]}}
@@ -31,7 +38,7 @@ def server(monkeypatch):
             self.end_headers()
             self.wfile.write(data)
 
-        def stream(self):
+        def stream(self, cut):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -43,6 +50,10 @@ def server(monkeypatch):
                 if finish:
                     part["candidates"][0]["finishReason"] = finish
                 self.wfile.write(f"data: {json.dumps(part)}\r\n\r\n".encode())
+                self.wfile.flush()
+                if cut:
+                    time.sleep(0.5)
+                    return
 
         def log_message(self, *_):
             pass
@@ -112,3 +123,41 @@ def test_half_a_reply_does_not_count(server, reason):
     server.pieces = [("On the ", reason)]
     with pytest.raises(ai.AIRefused):
         list(ai.write("the rules", "the sources", ai.Usage()))
+
+
+# --- The backup model ---
+
+FIRST, BACKUP = "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"
+
+
+def models_asked(server):
+    return [path.split("/")[-1].split(":")[0] for path, _ in server.requests]
+
+
+@pytest.mark.parametrize("problem", ["busy", "silent"])
+def test_the_backup_answers_when_the_first_cannot(server, monkeypatch, problem):
+    monkeypatch.setattr(ai, "SILENCE_SECONDS", 0.2)
+    server.problems = {FIRST: problem}
+    server.pieces = [("On the ", None), ("fifth [1].", "STOP")]
+    usage = ai.Usage()
+    assert list(ai.write_with_backup("the rules", "the sources", usage)) == ["On the ", "fifth [1]."]
+    assert models_asked(server) == [FIRST, BACKUP]  # one refusal is enough
+    assert usage.model == BACKUP and float(usage.cost) == pytest.approx((20 * 0.25 + 10 * 1.50) / 1e6)
+
+
+def test_the_first_model_is_left_alone_when_it_works(server):
+    server.pieces = [("On the fifth [1].", "STOP")]
+    usage = ai.Usage()
+    assert list(ai.write_with_backup("the rules", "the sources", usage)) == ["On the fifth [1]."]
+    assert (models_asked(server), usage.model) == ([FIRST], FIRST)
+
+
+def test_the_backup_does_not_finish_a_started_answer(server, monkeypatch):
+    monkeypatch.setattr(ai, "SILENCE_SECONDS", 0.2)
+    server.problems = {FIRST: "stops early"}
+    server.pieces = [("On the ", None), ("fifth [1].", "STOP")]
+    reply = ai.write_with_backup("the rules", "the sources", ai.Usage())
+    assert next(reply) == "On the "
+    with pytest.raises(ai.AIUnavailable):
+        next(reply)
+    assert models_asked(server) == [FIRST]

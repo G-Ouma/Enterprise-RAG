@@ -10,7 +10,10 @@ from functools import cache
 from google import genai
 from google.genai import errors, types
 
-from app.config import ANSWER_MODEL, ANSWER_PRICES, EMBEDDING_MODEL, EMBEDDING_SIZE, required
+from app.config import (
+    ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, SILENCE_SECONDS, required,
+)
+from app.logs import log
 
 BATCH = 32
 RETRY_CODES = [408, 429, 500, 502, 503, 504]
@@ -90,12 +93,37 @@ def embed(texts: list[str]) -> list[list[float]]:
     return vectors
 
 
-def write(system: str, prompt: str, usage: Usage) -> Iterator[str]:
-    """The reply of the model named in the usage, piece by piece. Fills in the usage as it goes."""
+def write_with_backup(system: str, prompt: str, usage: Usage) -> Iterator[str]:
+    """The reply of the usual model, or of the backup if that one can't start. The usage says which one it was."""
+    started = False
+    try:
+        for piece in write(system, prompt, usage, patient=False):
+            started = True
+            yield piece
+        return
+    except AIUnavailable as error:
+        if started:  # the person has read the beginning, and another model would carry on differently
+            raise
+        log.warning("using the backup model", extra={"fields": {"reason": str(error)}})
+    usage.model, usage.input_tokens, usage.output_tokens = BACKUP_MODEL, 0, 0
+    yield from write(system, prompt, usage)
+
+
+def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Iterator[str]:
+    """The reply of the model named in the usage, piece by piece. Fills in the usage as it goes.
+
+    When not patient, it gives up after the first refusal or a silence of SILENCE_SECONDS.
+    """
     finished = None
+    options = None if patient else types.HttpOptions(
+        timeout=SILENCE_SECONDS * 1000,
+        headers={"X-Server-Timeout": "60"},  # otherwise Google would cut off any reply that takes longer in all
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
     try:
         for part in client().models.generate_content_stream(
-            model=usage.model, contents=prompt, config=types.GenerateContentConfig(system_instruction=system)
+            model=usage.model, contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=system, http_options=options),
         ):
             if counts := part.usage_metadata:  # each part carries the totals so far
                 usage.input_tokens = counts.prompt_token_count or usage.input_tokens

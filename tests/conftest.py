@@ -139,7 +139,7 @@ class StandInGemini:
     def embed_question(self, question):
         return self.embed_documents([question], "")[0]
 
-    def write(self, system, prompt, usage):
+    def write(self, system, prompt, usage, patient=True):
         self.prompts.append(prompt)
         usage.input_tokens, usage.output_tokens = 1000, 100
         yield from self.reply
