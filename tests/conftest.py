@@ -182,7 +182,7 @@ class StandInGemini:
         self.checks.append(prompt)
         statements = [("It is in the source.", True), *((statement, False) for statement in self.unsupported)]
         return json.dumps({"statements": [
-            {"statement": statement, "source_words": "", "statement_is_about": "", "source_is_about": "", "supported": supported}
+            {"statement": statement, "source_words": "", "statement_is_about": "", "source_is_about": "", "source_says_so": supported, "about_the_same": True}
             for statement, supported in statements
         ], "left_out": self.left_out, "answers_something": self.answers_something})
 

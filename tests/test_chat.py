@@ -6,6 +6,7 @@ from sqlalchemy import func, insert, select, text
 
 from app import ai, chat
 from app.db import organisation_session
+from app.grounding import Statement, not_named
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun, QueryRunChunk
 from app.search import Filters, Passage, join_rankings, nearest_passages
 from tests import files
@@ -262,6 +263,22 @@ def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
     assert (reply["groundedness"], reply["unsupported"], reply["left_out"]) == (0.5, [], ["The other lease says the ninth."])
 
 
+@pytest.mark.parametrize("question, never", [
+    ("What do we pay Lake Salt for salt?", ""),
+    ("How much do we pay Rift Valley Millers for BN-320 in May?", "Rift Valley Millers, BN-320"),
+    ("Is Lake Salt's or Meru Lentil Traders' price lower?", "Meru Lentil Traders"),
+    ("Can I pay KES 500 on Mondays? Who says so?", ""),
+])
+def test_the_checker_is_told_which_names_a_source_never_mentions(question, never):
+    passage = Passage(None, None, "Agreement - Lake  Salt.pdf", 1, 1, None, "Salt costs KES 38.")
+    assert not_named(question, passage) == never
+
+
+def test_the_same_words_about_someone_else_are_no_support():
+    about = {"statement": "8%", "source_words": "8%", "statement_is_about": "A", "source_is_about": "B"}
+    assert not Statement(**about, source_says_so=True, about_the_same=False).supported
+
+
 def test_a_refusal_needs_no_check(api, acme, lease, gemini):
     gemini.reply = ["NO_ANSWER"]
     assert acme.ask(api, "When is the gym open?").json()["groundedness"] is None and gemini.checks == []
@@ -292,7 +309,8 @@ def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the
     monkeypatch.setattr(ai, "write_json", write_json)
     replies[:] = [ai.AIUnavailable(), json.dumps({
         "statements": [{
-            "statement": "On the fifth.", "source_words": "", "statement_is_about": "", "source_is_about": "", "supported": True,
+            "statement": "On the fifth.", "source_words": "", "statement_is_about": "", "source_is_about": "",
+            "source_says_so": True, "about_the_same": True,
         }], "left_out": [], "answers_something": True,
     })]
     assert acme.ask(api, "When?").json()["groundedness"] == 1.0

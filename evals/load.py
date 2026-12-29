@@ -55,7 +55,8 @@ class PretendGemini(BaseHTTPRequestHandler):
             sleep(CHECK_SECONDS)
             verdict = {
                 "statements": [{
-                    "statement": "x", "source_words": "x", "statement_is_about": "x", "source_is_about": "x", "supported": True,
+                    "statement": "x", "source_words": "x", "statement_is_about": "x", "source_is_about": "x",
+                    "source_says_so": True, "about_the_same": True,
                 }],
                 "left_out": [], "answers_something": True,
             }

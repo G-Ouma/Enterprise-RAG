@@ -177,14 +177,17 @@ def try_claims(member: Member) -> list[dict]:
             if check.is_a_refusal or check.groundedness is not None:
                 break
             pause(20)
+            started = perf_counter()
+        seconds = round(perf_counter() - started, 1)
         # None if nothing was checked. An answer taken for a refusal never reaches the person.
         doubted = check.is_a_refusal or (None if check.groundedness is None else check.groundedness < 1)
         results.append({
             "case": claim.case, "question": claim.question, "answer": answer, "holds": claim.holds, "doubted": doubted,
             "unsupported": check.unsupported + check.left_out, "model": check.usage.model, "cost": float(check.usage.cost),
+            "seconds": seconds,
         })
         result = "UNCHECKED" if doubted is None else "ok" if doubted != claim.holds else "PASSED" if doubted is False else "DOUBTED"
-        print(f"{result:9} {claim.case}: {claim.question}\n          {answer}  {check.unsupported + check.left_out or ''}", flush=True)
+        print(f"{result:9} {claim.case}: {claim.question} ({check.usage.model}, {seconds} s)\n          {answer}  {check.unsupported + check.left_out or ''}", flush=True)
         pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
     return results
 
@@ -209,7 +212,7 @@ def try_hard(member: Member, only_claims: bool) -> dict:
         scores["questions"] = score_questions(report["hard_questions"])
     cost = round(sum(claim["cost"] for claim in report["claims"]) / len(report["claims"]), 6)
     return {**report, "scores": scores, "metrics": {
-        "check_cost_usd": cost, **{f"{kind}_{name}": value for kind in scores for name, value in scores[kind]["all"].items()}
+        "check_cost_usd": cost, "check_seconds_p95": percentile_95([claim["seconds"] for claim in report["claims"]]), **{f"{kind}_{name}": value for kind in scores for name, value in scores[kind]["all"].items()}
     }}
 
 
