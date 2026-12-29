@@ -21,7 +21,8 @@ ANSWER_MODEL = "gemini-3.5-flash-lite"
 BACKUP_MODEL = "gemini-3.1-flash-lite"  # answers when the first can't: each model has a free limit of its own
 SILENCE_SECONDS = 10  # how long the first may take before the backup is asked instead
 CHECK_MODEL = BACKUP_MODEL  # compares each answer with its sources; another model than the one that wrote it
-CHECK_SECONDS = 5
+CHECK_SECONDS = 8
+THINKING = "low"  # both models hardly think unless asked, and then mix up suppliers' prices with our own
 # Models that can write answers, with what a million tokens in and out cost in US dollars on the paid tier.
 # From https://ai.google.dev/gemini-api/docs/pricing, December 2026. 3.8 Flash is half this price until 31 December.
 ANSWER_PRICES = {

@@ -30,7 +30,8 @@ SYSTEM = f"""You answer questions for staff, using only the sources from their o
 An answer without source numbers is thrown away.
 - Use nothing you know from elsewhere. A source on a similar topic is not an answer: it must be about the same company, \
 person, product and time as the question. {SAME_THING}
-- If the sources answer only part of the question, answer that part and say what they don't cover.
+- A question can ask for several things. Look for each one. If the sources cover only some, answer those and say which \
+one they don't cover. That is more useful than no answer.
 - If the question is broad and the sources cover its subject without settling it, say so and give what they do say.
 - If sources differ because one is newer, the newest is what holds now. Use an older one only when asked about its time.
 - If they disagree for any other reason, give both and say which document says what.

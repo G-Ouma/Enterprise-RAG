@@ -12,7 +12,7 @@ from google.genai import errors, types
 
 from app.config import (
     ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, CHECK_SECONDS, EMBEDDING_MODEL, EMBEDDING_SIZE, SILENCE_SECONDS,
-    required,
+    THINKING, required,
 )
 from app.logs import log
 
@@ -124,7 +124,10 @@ def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Itera
     try:
         for part in client().models.generate_content_stream(
             model=usage.model, contents=prompt,
-            config=types.GenerateContentConfig(system_instruction=system, http_options=options),
+            config=types.GenerateContentConfig(
+                system_instruction=system, http_options=options,
+                thinking_config=types.ThinkingConfig(thinking_level=THINKING),
+            ),
         ):
             count(usage, part.usage_metadata)  # each part carries the totals so far
             if part.candidates:
@@ -153,7 +156,7 @@ def write_json(
             model=usage.model, contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=system, response_mime_type="application/json", response_json_schema=schema,
-                http_options=options,
+                http_options=options, thinking_config=types.ThinkingConfig(thinking_level=THINKING),
             ),
         )
     except Exception as error:

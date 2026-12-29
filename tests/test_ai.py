@@ -131,6 +131,7 @@ def test_a_quick_reply_in_a_given_shape(server):
     assert ai.write_json("Fine?", schema, "Be brief.", usage, patient=False) == '{"ok": true}'
     [(path, body)] = server.requests
     assert "gemini-3.1-flash-lite" in path and body["systemInstruction"]["parts"] == [{"text": "Be brief."}]
+    assert body["generationConfig"]["thinkingConfig"] == {"thinking_level": "LOW"}
     assert (usage.input_tokens, usage.output_tokens) == (20, 7)
     server.status = 503
     with pytest.raises(ai.AIUnavailable):
