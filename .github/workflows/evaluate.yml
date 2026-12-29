@@ -20,6 +20,10 @@ on:
         description: Only these questions, such as 41 43 96
         type: string
         default: ""
+      answers_from:
+        description: Judge the answers of this earlier run instead of writing new ones (the number in its address)
+        type: string
+        default: ""
   pull_request:
     paths:
       - .github/workflows/evaluate.yml
@@ -36,6 +40,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # to fetch the answers of an earlier run
 
 jobs:
   evaluate:
@@ -61,7 +66,7 @@ jobs:
       WORKER_DATABASE_URL: postgresql+psycopg://ekis_worker:only-for-this-run@localhost:5432/ekis_eval
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       # On a pull request, only the search is scored, to keep the cost down.
-      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3}', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '') }}
+      OPTIONS: ${{ github.event_name == 'pull_request' && '--search-only' || format('{0} {1} {2} {3} {4}', inputs.compare && '--compare' || '', inputs.ragas && '--ragas' || '', inputs.faithfulness && '--faithfulness' || '', inputs.questions && format('--questions {0}', inputs.questions) || '', inputs.answers_from && '--answers earlier/results.json' || '') }}
     steps:
       - name: Look for the key
         id: key
@@ -82,6 +87,13 @@ jobs:
           pip install -r requirements-eval.txt
           alembic upgrade head
           python -m app.set_passwords
+      - if: steps.key.outputs.found && inputs.answers_from
+        uses: actions/download-artifact@v4
+        with:
+          name: evaluation
+          path: earlier
+          run-id: ${{ inputs.answers_from }}
+          github-token: ${{ github.token }}
       - if: steps.key.outputs.found
         run: python -m evals.run $OPTIONS --output results.json
       - if: always() && steps.key.outputs.found

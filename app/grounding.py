@@ -67,12 +67,15 @@ def check_markers(answer: str, passages: list[Passage]) -> tuple[str, dict[int, 
 
 
 def list_sources(passages: dict[int, Passage]) -> str:
-    sources = []
-    for number, passage in passages.items():
-        where = passage.section_path or (f"page {passage.page_start}" if passage.page_start else "")
-        heading = ", ".join(part for part in (passage.document_name, where) if part).replace('"', "'")
-        sources.append(f'<source number="{number}" from="{harmless(heading)}">\n{harmless(passage.content)}\n</source>')
-    return "\n\n".join(sources)
+    return "\n\n".join(
+        f'<source number="{number}" from="{harmless(origin(passage)).replace('"', "'")}">\n{harmless(passage.content)}\n</source>'
+        for number, passage in passages.items()
+    )
+
+
+def origin(passage: Passage) -> str:
+    where = passage.section_path or (f"page {passage.page_start}" if passage.page_start else "")
+    return ", ".join(part for part in (passage.document_name, where) if part)
 
 
 def harmless(text: str) -> str:

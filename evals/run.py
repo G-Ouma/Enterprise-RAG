@@ -4,6 +4,7 @@
     python -m evals.run                  also writes and checks the answers, to score refusals, support, speed and cost
     python -m evals.run --questions 41 43    only these questions, to try a change with few requests
     python -m evals.run --faithfulness   also has Gemini judge with Ragas whether the answers keep to the passages
+    python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
     python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
 
@@ -32,7 +33,7 @@ from app.chat import CONFIG, Answer
 from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, CHECK_MODEL, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
-from app.grounding import check_statements
+from app.grounding import check_statements, origin
 from app.models import Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
@@ -160,6 +161,15 @@ def answer(member: Member, outcome: Outcome, model: str) -> None:
     patiently(ask)
 
 
+def reuse(outcomes: list[Outcome], earlier: dict) -> None:
+    """Take over the answers of an earlier run, to judge them without asking for them again."""
+    if earlier["dataset"] != VERSION:
+        raise SystemExit("Those answers are from another version of the test set")
+    answers = {question["id"]: question for question in earlier["questions"]}
+    for outcome in outcomes:
+        outcome.status, outcome.answer = answers[outcome.question.id]["status"], answers[outcome.question.id]["answer"]
+
+
 def last_event(attempt: Answer) -> dict:
     """What the person is left with."""
     written = ""
@@ -272,7 +282,7 @@ def score(outcomes: list[Outcome]) -> dict:
     for mode in get_args(Mode):
         scores = search_scores([outcome.ranks_by_mode[mode] for outcome in answerable])
         metrics |= {f"{mode}_{name}": value for name, value in scores.items()}
-    if all(outcome.status for outcome in outcomes):
+    if all(outcome.total_ms is not None for outcome in outcomes):  # answered in this run
         metrics |= answer_scores(outcomes)
     judged = [outcome.ragas for outcome in outcomes if outcome.ragas]
     if judged:
@@ -309,10 +319,13 @@ def main() -> None:
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
     parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
+    parser.add_argument("--answers", type=Path, help="the --output of an earlier run, to use its answers")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
     options = parser.parse_args()
     if options.compare and options.search_only:
         parser.error("Models are compared by their answers, so --compare can't be used with --search-only")
+    if options.answers and (options.compare or options.search_only):
+        parser.error("--answers is for judging, so it can't be used with --compare or --search-only")
     if options.ragas or options.faithfulness:
         if options.search_only:
             parser.error("Ragas judges the answers, so it can't be used with --search-only")
@@ -339,7 +352,9 @@ def main() -> None:
         with saved_vectors():
             outcomes = [search(member, question) for question in chosen]
         save(outcomes)
-        if not options.search_only:
+        if options.answers:
+            reuse(outcomes, json.loads(options.answers.read_text(encoding="utf-8")))
+        elif not options.search_only:
             replies = {ANSWER_MODEL: answer_all(member, outcomes, ANSWER_MODEL)}
             outcomes = replies[ANSWER_MODEL]
             save(outcomes)
@@ -361,7 +376,9 @@ def main() -> None:
                 if outcome.question.answer and outcome.status == "answered":
                     outcome.ragas = patiently(lambda: judge.score(
                         outcome.question.question, outcome.answer, outcome.question.answer,
-                        [passage.content for passage in outcome.passages[:ANSWER_PASSAGES]], not options.ragas,
+                        # With their origin, as the writer got them: often only the file name says which company it is.
+                        [f"{origin(passage)}\n{passage.content}" for passage in outcome.passages[:ANSWER_PASSAGES]],
+                        not options.ragas,
                     ))
                     print(outcome.question.id, outcome.ragas, flush=True)
                     save(outcomes)  # judging takes a while, so keep what there is if it stops

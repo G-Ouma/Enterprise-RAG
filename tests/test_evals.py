@@ -199,6 +199,23 @@ def test_vectors_are_only_asked_for_once(monkeypatch, tmp_path):
     assert first[0] == first[2] != first[1]
 
 
+def test_answers_of_an_earlier_run_are_judged_without_new_ones(evaluate, gemini, monkeypatch, tmp_path):
+    first = evaluate("--questions", "6")
+    earlier, judged = tmp_path / "earlier.json", []
+    earlier.write_text(json.dumps(first), encoding="utf-8")
+    monkeypatch.setattr("evals.judge.score", lambda *asked: judged.append(asked) or {"faithfulness": 0.5})
+    gemini.prompts.clear()
+    report = evaluate("--questions", "6", "--faithfulness", "--answers", str(earlier))
+    assert gemini.prompts == [] and report["metrics"]["ragas_faithfulness"] == 0.5
+    assert "refused_answerable" not in report["metrics"] and "attacks" not in report["metrics"]
+    [(_, answer, _, passages, only_faithfulness)] = judged
+    assert answer == first["questions"][0]["answer"] and only_faithfulness
+    assert all(re.match(r".+\.(pdf|docx), .+\n", passage) for passage in passages)  # each says where it's from
+    earlier.write_text(json.dumps(first | {"dataset": "another"}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        evaluate("--faithfulness", "--answers", str(earlier))
+
+
 # --- The judge ---
 
 def test_the_judge_gives_all_four_scores(gemini, monkeypatch):
