@@ -1,5 +1,4 @@
 """Uploading, following, opening and deleting documents."""
-import base64
 import hashlib
 from datetime import date, datetime
 from typing import Annotated
@@ -8,7 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, Query, Response, UploadFile
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import and_, or_, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,6 +17,7 @@ from app.config import MAX_FILE_BYTES
 from app.errors import ApiError
 from app.extract import FAILURES, PDF, detect_type
 from app.models import Document, IngestionJob
+from app.paging import after, make_cursor
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -79,21 +79,6 @@ def find_document(db: Session, member: Member, document_id: UUID) -> Document:
     return document
 
 
-def make_cursor(document: Document) -> str:
-    return base64.urlsafe_b64encode(f"{document.created_at.isoformat()}|{document.id}".encode()).decode()
-
-
-def read_cursor(cursor: str) -> tuple[datetime, UUID]:
-    try:
-        created_at, document_id = base64.urlsafe_b64decode(cursor).decode().split("|")
-        moment = datetime.fromisoformat(created_at)
-        if moment.tzinfo is None:
-            raise ValueError
-        return moment, UUID(document_id)
-    except ValueError:
-        raise ApiError(422, "invalid_field", "cursor: use the next_cursor from the last page.") from None
-
-
 @router.get("")
 def list_documents(
     member: CurrentMember, db: OrganisationDb,
@@ -102,15 +87,12 @@ def list_documents(
     # The database already hides other organisations. Filtering here too lets the query use the index.
     query = select(Document).where(Document.org_id == member.org_id)
     if cursor:
-        created_at, document_id = read_cursor(cursor)
-        query = query.where(or_(
-            Document.created_at < created_at, and_(Document.created_at == created_at, Document.id > document_id)
-        ))
+        query = query.where(after(cursor, Document.created_at, Document.id))
     documents = db.scalars(query.order_by(Document.created_at.desc(), Document.id).limit(limit + 1)).all()
     page = documents[:limit]
     return DocumentPage(
         items=[DocumentOut.model_validate(document) for document in page],
-        next_cursor=make_cursor(page[-1]) if len(documents) > limit else None,
+        next_cursor=make_cursor(page[-1].created_at, page[-1].id) if len(documents) > limit else None,
     )
 
 

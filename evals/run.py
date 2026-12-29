@@ -30,7 +30,7 @@ from sqlalchemy import delete
 from app import ai
 from app.auth import Member
 from app.chat import CONFIG, Answer
-from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, CHECK_MODEL, SEARCH_MODE
+from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.grounding import check_statements, origin
@@ -214,7 +214,7 @@ def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outc
         print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
         for statement in reply.unsupported:
             print(f"     NOT SUPPORTED: {statement}", flush=True)
-        requests = 2 if model == CHECK_MODEL else 1  # one to write the answer and one to check it
+        requests = 2 if model == ANSWER_MODEL else 1  # one to write the answer and one to check it
         pause(60 * requests / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
     return done
 

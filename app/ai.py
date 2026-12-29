@@ -6,18 +6,22 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
+from typing import TypeVar
 
 from google import genai
 from google.genai import errors, types
+from pydantic import BaseModel
 
 from app.config import (
-    ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, CHECK_SECONDS, EMBEDDING_MODEL, EMBEDDING_SIZE, SILENCE_SECONDS,
+    ANSWER_MODEL, ANSWER_PRICES, BACKUP_MODEL, EMBEDDING_MODEL, EMBEDDING_SIZE, QUICK_SECONDS, SILENCE_SECONDS,
     THINKING, required,
 )
 from app.logs import log
 
 BATCH = 32
 RETRY_CODES = [408, 429, 500, 502, 503, 504]
+
+Shape = TypeVar("Shape", bound=BaseModel)
 
 
 class AIUnavailable(Exception):
@@ -144,10 +148,10 @@ def write(system: str, prompt: str, usage: Usage, patient: bool = True) -> Itera
 def write_json(
     prompt: str, schema: dict, system: str | None = None, usage: Usage | None = None, patient: bool = True
 ) -> str:
-    """A reply in the given shape. When not patient, it gives up after one refusal or CHECK_SECONDS."""
+    """A reply in the given shape. When not patient, it gives up after one refusal or QUICK_SECONDS."""
     usage = usage or Usage()
     options = None if patient else types.HttpOptions(
-        timeout=CHECK_SECONDS * 1000,
+        timeout=QUICK_SECONDS * 1000,
         headers={"X-Server-Timeout": "60"},  # Google refuses a request that gives it less than 10 seconds
         retry_options=types.HttpRetryOptions(attempts=1),
     )
@@ -163,6 +167,18 @@ def write_json(
         raise translated(error) from error
     count(usage, response.usage_metadata)
     return response.text or ""
+
+
+def quick_json(prompt: str, shape: type[Shape], system: str, task: str) -> tuple[Shape | None, Usage]:
+    """A reply in the given shape, for a person who is waiting. None if neither model manages it in time."""
+    for model in (ANSWER_MODEL, BACKUP_MODEL):
+        usage = Usage(model)
+        try:
+            return shape.model_validate_json(write_json(prompt, shape.model_json_schema(), system, usage, False)), usage
+        except Exception as error:  # whatever it is, there is always a way to go on without this
+            reason = str(error) if isinstance(error, AIUnavailable | AIRefused) else type(error).__name__
+            log.warning(f"could not {task}: {reason}", extra={"fields": {"model": model}})
+    return None, Usage()
 
 
 def count(usage: Usage, counts: types.GenerateContentResponseUsageMetadata | None) -> None:
