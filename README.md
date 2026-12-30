@@ -106,7 +106,7 @@ Uploading the same file twice returns the document that's already there, even un
 2. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents. The person can limit this to some documents, tags or dates.
 3. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
 4. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
-5. A second Gemini call compares each statement with the passages it cites. The answer is already on the screen by then, labelled "Not checked yet". The label then changes to "Checked", or to "Check this first" with a list of what the passages don't support. If the check itself fails, it says "Not checked". Anyone who would rather wait can tick **Wait for the check**, and then the server sends nothing of the answer until it has been checked. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
+5. A second Gemini call compares each statement with the passages it cites: whether they say the same, and whether they are about the same company, product and time. The code tells it which names from the question a passage never mentions. It also looks for a passage that gives another figure, and for parts of the question that the answer passes over. The answer is already on the screen by then, labelled "Not checked yet". The label then changes to "Checked", or to "Check this first" with a list of what the passages don't support and what is missing. If the check itself fails, it says "Not checked". Anyone who would rather wait can tick **Wait for the check**, and then the server sends nothing of the answer until it has been checked. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
 6. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
 
 Gemini 3.5 Flash-Lite writes the answers. If it's busy, over its limit or silent for 10 seconds, Gemini 3.1 Flash-Lite answers instead.
@@ -140,7 +140,7 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `GET /v1/usage` | Questions, refusals, speed, cost and ratings of the last `days` (30 unless you say otherwise). Admins |
 | `GET /v1/status` | Whether each part of the service works, and your organisation's waiting and failed uploads. Admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
-| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
+| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked), the `unsupported` statements, and what was `left_out`. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
 | `GET /v1/conversations` | Your own conversations, the last used first. Nobody else can see them, not even an admin |
 | `GET /v1/conversations/{id}` | Its questions and answers, with citations and your ratings |
 | `DELETE /v1/conversations/{id}` | Delete it, with its entries in the question log |
@@ -157,7 +157,7 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 ## How well it works
 
-`python -m evals.run` scores the system on a fixed test set: 35 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
+`python -m evals.run` scores the system on a fixed test set: 37 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
 
 | Version | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
@@ -309,7 +309,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
 - Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
-- The alarm can be three hours late, or nine at night. The counts it uses are kept for a week.
+- The alarm can be three hours late, or nine at night, and GitHub sometimes starts such workflows hours late or skips one. The counts it uses are kept for a week.
 - Nobody makes backups by themselves: someone has to run the command. On its free plan, Neon can also take the database back to any moment in the last 6 hours.
 - There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.

@@ -259,10 +259,8 @@ def test_statements_the_sources_do_not_support_are_named(api, acme, lease, gemin
 def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
     gemini.reply = ["On the fifth [1]."]
     gemini.left_out = [
-        {"note": note, "is_about": "rent", "from_a_replaced_document": replaced, "needed": needed}
-        for note, replaced, needed in (
-            ("The other lease says the ninth.", False, True), ("It was the first.", True, True), ("Pets.", False, False),
-        )
+        {"kind": "another figure", "note": "The other lease says the ninth."},
+        {"kind": "older version", "note": "It was the first."}, {"kind": "further detail", "note": "Pets."},
     ]
     reply = acme.ask(api, "When is the rent due?").json()
     assert (reply["groundedness"], reply["unsupported"], reply["left_out"]) == (0.5, [], ["The other lease says the ninth."])

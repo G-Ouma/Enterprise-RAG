@@ -2,6 +2,7 @@
 import calendar
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -39,20 +40,23 @@ except about the reader's own company, which our documents often don't name.
 that held at that time is the right one, even if it has been replaced since, and a newer one is no support.
 - Use nothing you know from elsewhere. If you aren't sure that the source says it, it doesn't.
 
-Then, what is left out. There are only two such things, and usually neither:
-- A source gives another figure or rule for exactly the same thing at the same time, and the answer keeps quiet about it.
-- The question asks for several things, and the answer passes over one of them without saying that it's missing.
-Further details, other products or companies, and older versions that no longer hold are not left out.
+Then, what is left out, if anything. Most answers leave out nothing that matters, and the list stays empty. Add only:
+- another figure: a source gives another figure or rule for exactly the same thing at the same time, and the answer keeps \
+quiet about it.
+- unanswered part: the question asks for several things, and the answer passes over one of them without saying that it's \
+missing.
+Never list a source just to say that it doesn't matter. Further details and exceptions, what a source says about something \
+else, and older versions that no longer hold are not left out.
 
 {ONLY_MATERIAL}"""
 
 
 class Statement(BaseModel):
     statement: str
-    source_words: str = Field(description="The closest words in the source it cites, or nothing if there are none")
+    source_words: str = Field(description="The closest words in the source it cites, as few as possible")
     source_says_so: bool
-    statement_is_about: str = Field(description="Whom or what, and which time, read together with the question")
-    source_is_about: str = Field(description="Whom or what, and which time, the copied words are about")
+    statement_is_about: str = Field(description="In a few words: whom or what, and which time, read together with the question")
+    source_is_about: str = Field(description="In a few words: whom or what, and which time, the copied words are about")
     about_the_same: bool
 
     @property
@@ -61,13 +65,9 @@ class Statement(BaseModel):
 
 
 class LeftOut(BaseModel):
+    kind: Literal["another figure", "unanswered part", "further detail", "older version"]
     note: str = Field(description=(
         "One short sentence for the reader: which file gives which other figure, or which part of the question is missing"
-    ))
-    is_about: str = Field(description="Whom or what, and which time, it is about")
-    from_a_replaced_document: bool
-    needed: bool = Field(description=(
-        "True only if it is about exactly what was asked, at the time that was asked about, and the answer is silent on it"
     ))
 
 
@@ -153,7 +153,7 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage], foun
         check.is_a_refusal = True
     elif verdict and verdict.statements:  # without any, nothing was compared, so it mustn't pass for checked
         check.unsupported = [statement.statement for statement in verdict.statements if not statement.supported]
-        check.left_out = [each.note for each in verdict.left_out if each.needed and not each.from_a_replaced_document]
+        check.left_out = [each.note for each in verdict.left_out if each.kind in ("another figure", "unanswered part")]
         problems = len(check.unsupported) + len(check.left_out)
         check.groundedness = 1 - problems / (len(verdict.statements) + len(check.left_out))
     return check

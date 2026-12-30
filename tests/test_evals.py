@@ -243,6 +243,15 @@ def test_answers_of_an_earlier_run_are_judged_without_new_ones(evaluate, gemini,
         evaluate("--faithfulness", "--answers", str(earlier))
 
 
+def test_the_answers_of_an_earlier_run_can_be_checked_again(evaluate, gemini, tmp_path, capsys):
+    earlier = tmp_path / "earlier.json"
+    earlier.write_text(json.dumps(evaluate("--questions", "6")), encoding="utf-8")
+    gemini.prompts.clear()
+    gemini.unsupported = ["Something else."]
+    evaluate("--questions", "6", "--answers", str(earlier), "--recheck")
+    assert gemini.prompts == [] and re.search(r"warned_answerable +1\n", capsys.readouterr().out)
+
+
 def test_follow_ups_are_searched_as_asked_and_written_out(evaluate, monkeypatch):
     full = {each.then: each.means.question for each in load_follow_ups()}
     monkeypatch.setattr(run, "write_out", lambda earlier, asked: (full[asked], None))

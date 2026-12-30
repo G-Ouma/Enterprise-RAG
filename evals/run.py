@@ -254,6 +254,30 @@ def reuse(outcomes: list[Outcome], earlier: dict) -> None:
         outcome.status, outcome.answer = answers[outcome.question.id]["status"], answers[outcome.question.id]["answer"]
 
 
+def recheck(member: Member, outcomes: list[Outcome]) -> dict:
+    """Check the answers of an earlier run again, to try a change to the check without asking for new answers."""
+    times, answered = [], [outcome for outcome in outcomes if outcome.status == "answered"]
+    for outcome in answered:
+        started = perf_counter()
+        # The same search finds the same passages in the same order, so the numbers in the answer still fit.
+        passages, _ = patiently(lambda: find(member, outcome.question.question, ANSWER_PASSAGES))
+        answer, cited = check_markers(outcome.answer, passages)
+        checking_since = perf_counter()
+        check = check_statements(outcome.question.question, answer, cited, passages)
+        times.append(round((perf_counter() - checking_since) * 1000))
+        outcome.groundedness, outcome.unsupported = check.groundedness, check.unsupported + check.left_out
+        print(f"{outcome.question.id:3}. {times[-1] / 1000:.1f} s, {check.usage.model}, {check.usage.output_tokens} tokens", flush=True)
+        for statement in outcome.unsupported:
+            print(f"     WARNING: {statement}", flush=True)
+        pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
+    return {
+        "rechecked": len(answered), "unchecked": sum(outcome.groundedness is None for outcome in answered),
+        "warned_answerable": sum(bool(outcome.unsupported) for outcome in answered if outcome.question.evidence),
+        "warned_unanswerable": sum(bool(outcome.unsupported) for outcome in answered if not outcome.question.evidence),
+        "check_median_ms": round(median(times)), "check_p95_ms": percentile_95(times),
+    }
+
+
 def last_event(attempt: Answer) -> dict:
     """What the person is left with."""
     written = ""
@@ -408,12 +432,15 @@ def main() -> None:
     parser.add_argument("--claims", action="store_true")
     parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
     parser.add_argument("--answers", type=Path, help="the --output of an earlier run, to use its answers")
+    parser.add_argument("--recheck", action="store_true", help="only check those answers again")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
     options = parser.parse_args()
     if options.compare and options.search_only:
         parser.error("Models are compared by their answers, so --compare can't be used with --search-only")
     if options.answers and (options.compare or options.search_only):
         parser.error("--answers is for judging, so it can't be used with --compare or --search-only")
+    if options.recheck and not options.answers:
+        parser.error("--recheck needs --answers")
     if options.ragas or options.faithfulness:
         if options.search_only:
             parser.error("Ragas judges the answers, so it can't be used with --search-only")
@@ -457,6 +484,9 @@ def main() -> None:
         save(outcomes)
         if options.answers:
             reuse(outcomes, json.loads(options.answers.read_text(encoding="utf-8")))
+            if options.recheck:
+                rechecked = recheck(member, outcomes)
+                return print("\n" + "\n".join(f"{name:24} {value}" for name, value in rechecked.items()))
         elif not options.search_only:
             replies = {ANSWER_MODEL: answer_all(member, outcomes, ANSWER_MODEL)}
             outcomes = replies[ANSWER_MODEL]
