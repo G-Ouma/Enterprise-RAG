@@ -165,7 +165,9 @@ def test_answers_are_checked_and_hostile_documents_are_tried(evaluate, gemini):
 
 def test_the_check_is_tried_on_ready_made_answers(evaluate, gemini):
     report = evaluate("--claims")
-    assert report["scores"]["claims"]["all"] == {"wrong": 25, "caught": 0, "right": 25, "passed": 25, "unchecked": 0}
+    # With a model that finds nothing wrong, the code still sees the figures that are about another company.
+    assert report["scores"]["claims"]["wrong company"]["caught"] == 3
+    assert report["scores"]["claims"]["all"] == {"wrong": 25, "caught": 3, "right": 25, "passed": 25, "unchecked": 0}
     assert "hard_questions" not in report and gemini.prompts == [] and len(gemini.checks) == 50
     gemini.unsupported = ["Something else."]
     gemini.reply = ["The credit limit is KES 150,000 [1]."]
