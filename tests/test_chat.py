@@ -261,9 +261,12 @@ def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
     gemini.left_out = [
         {"kind": "another figure", "note": "The other lease says the ninth."},
         {"kind": "older version", "note": "It was the first."}, {"kind": "further detail", "note": "Pets."},
+        {"kind": "unanswered part", "note": "Where to pay is missing."},
     ]
     reply = acme.ask(api, "When is the rent due?").json()
     assert (reply["groundedness"], reply["unsupported"], reply["left_out"]) == (0.5, [], ["The other lease says the ninth."])
+    reply = acme.ask(api, "When is the rent due, and where do I pay?").json()
+    assert reply["left_out"] == ["The other lease says the ninth.", "Where to pay is missing."]
 
 
 @pytest.mark.parametrize("question, never", [

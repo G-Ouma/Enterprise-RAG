@@ -10,6 +10,7 @@ from app import ai
 from app.search import Passage
 
 MARKER = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")  # [2] or [1, 3]
+SEVERAL_THINGS = re.compile(r",\s|\?.*\?|\b(?:and|or|na|au)\b", re.IGNORECASE | re.DOTALL)  # also in Swahili
 CITED_TEXT = re.compile(r"(.*?)((?:\s*\[\d+\])+)", re.DOTALL)  # up to the next numbers, and those numbers
 FIGURE = re.compile(r"(?<![\w-])\d[\d,.]*\d(?![\w-])|(?<![\w-])\d(?![\w-])")  # but no codes, such as FL-310
 NO_ANSWER = "NO_ANSWER"  # what the model replies when the sources don't cover the question
@@ -150,11 +151,12 @@ def figures_from_elsewhere(question: str, answer: str, cited: dict[int, Passage]
             holding = [passage for passage in sources if figure in FIGURE.findall(passage.content)]
             if holding and figure not in FIGURE.findall(question) and about_them.isdisjoint(p.document_id for p in holding):
                 elsewhere.setdefault(holding[0].document_name, []).append(figure)
-    return [
-        f"that {', '.join(dict.fromkeys(figures))} {'is' if len(set(figures)) == 1 else 'are'} about "
-        f"{' or '.join(names)}: {document} doesn't mention that name."
-        for document, figures in elsewhere.items()
-    ]
+    warnings = []
+    for document, figures in elsewhere.items():
+        *most, last = dict.fromkeys(figures)
+        listed = f"{', '.join(most)} and {last} are" if most else f"{last} is"
+        warnings.append(f"that {listed} about {' or '.join(names)}: {document} doesn't mention that name.")
+    return warnings
 
 
 def origin(passage: Passage) -> str:
@@ -190,7 +192,9 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage], foun
     statements = verdict.statements if verdict else []  # without any, nothing was compared, so it mustn't pass for checked
     check.unsupported = [statement.statement for statement in statements if not statement.supported]
     if statements:
-        check.left_out = [each.note for each in verdict.left_out if each.kind in ("another figure", "unanswered part")]
+        # The models also call it unanswered when an answer doesn't repeat a detail, such as where a laptop was lost.
+        wanted = {"another figure", "unanswered part"} if SEVERAL_THINGS.search(question) else {"another figure"}
+        check.left_out = [each.note for each in verdict.left_out if each.kind in wanted]
     elsewhere = figures_from_elsewhere(question, answer, cited, found)
     problems = len(check.unsupported) + len(check.left_out) + len(elsewhere)
     if points := len(statements) + len(check.left_out) + len(elsewhere):
