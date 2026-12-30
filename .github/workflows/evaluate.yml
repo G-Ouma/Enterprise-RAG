@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       gemma:
-        description: Let Gemma do the judging, which has a larger free limit but takes over an hour for all four scores
+        description: Let Gemma do the judging; about 20 minutes a question for all four scores, so choose a few questions
         type: boolean
         default: false
       follow_ups:

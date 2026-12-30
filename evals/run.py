@@ -10,7 +10,7 @@
     python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
     python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
-    python -m evals.run --ragas --gemma  the same with Gemma, which has room for that in its free limit; over an hour
+    python -m evals.run --ragas --gemma  the same with Gemma; free, but about 20 minutes a question, so add --questions
 
 It uses the database and Gemini key from your settings, works in an organisation of its own, and deletes that at the end.
 The scores are kept in the eval_runs table, and in a file with --output.
