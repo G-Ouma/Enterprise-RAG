@@ -180,7 +180,7 @@ def write_json(
     """A reply in the given shape. When not patient, it gives up after one refusal or QUICK_SECONDS."""
     usage = usage or Usage()
     options = None if patient else types.HttpOptions(
-        timeout=QUICK_SECONDS.get(usage.model, 8) * 1000,
+        timeout=QUICK_SECONDS * 1000,
         headers={"X-Server-Timeout": "60"},  # Google refuses a request that gives it less than 10 seconds
         retry_options=types.HttpRetryOptions(attempts=1),
     )
