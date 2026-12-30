@@ -2,6 +2,8 @@
 
 **Organisations upload their documents, ask questions about them, and get answers where every claim points back to its source.** When the documents don't hold the answer, it says so.
 
+**[Try it live](https://enterprise-rag-9pyq.onrender.com)** (free hosting, so the first visit after a quiet spell can take about a minute). Use only public or made-up documents there.
+
 ![Asking about a set of company documents: a cited answer, the passage behind it, a follow-up question, and a question that the documents don't answer](docs/demo.gif)
 
 <sub>The app with its made-up test documents. The answers are the ones Gemini gave in the evaluation of 29 December 2026, played back.</sub>
@@ -21,8 +23,6 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 | ✅ | 5. Hybrid search, then reranking | Recall@5 of at least 0.85, and each part kept only if it improves the scores |
 | ✅ | 6. Trustworthy answers | Faithfulness of at least 0.90, and 9 of 10 unanswerable questions refused |
 | ✅ | 7. Hardening and release | 95% of answers within 5 seconds with 10 users, and a tested backup. The speed was met on GitHub's test machine, but [not on Render's free plan](#with-10-people-at-once) |
-
-The numbers are starting targets, to be reset after milestone 4 measures a baseline.
 
 ## Architecture
 
@@ -339,6 +339,18 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.
 - Every member can read all of the organisation's documents.
 
+## Improvements I'd make next
+
+- Password reset and email verification, so an account's email is known to be its owner's.
+- Automatic nightly backups instead of running the command by hand.
+- Permissions per document or folder, so not every member sees everything.
+- Text recognition (OCR) for scanned files, and tables kept as tables.
+- Finish the three open Ragas scores on a larger sample, and add new documents to the test set that the instructions were never tuned on.
+
 ## Contact
 
-[Gerald Ouma on GitHub](https://github.com/G-Ouma)
+Gerald Ouma
+
+- Email: [geraldeouma@gmail.com](mailto:geraldeouma@gmail.com)
+- Phone and WhatsApp: +254 111 577 163
+- GitHub: [github.com/G-Ouma](https://github.com/G-Ouma)
