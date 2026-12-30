@@ -46,7 +46,7 @@ One database holds everything but the files, so there is no separate vector stor
 | `app/web/` | The web page, in plain JavaScript without a build step |
 | `migrations/` | Every change to the tables, with the isolation rules |
 | `evals/` | The test set, its scores and the load test |
-| `tests/` | About 250 tests, on a real PostgreSQL |
+| `tests/` | About 270 tests, on a real PostgreSQL |
 
 ## How organisations are kept apart
 
@@ -106,7 +106,7 @@ Uploading the same file twice returns the document that's already there, even un
 2. Gemini turns the question into a vector, and PostgreSQL finds the 8 closest passages in that organisation's documents. The person can limit this to some documents, tags or dates.
 3. Gemini gets those passages as numbered sources. It may use nothing else, and must put a source number after each statement.
 4. The code removes numbers that match no source. If none are left, or Gemini says the sources don't cover the question, the person is told that instead of getting an answer.
-5. A second Gemini call compares each statement with the passages it cites. The answer is already on the screen by then, labelled "Not checked yet". The label then changes to "Checked", or to "Check this first" with a list of what the passages don't support. If the check itself fails, it says "Not checked". Anyone who would rather wait can tick **Wait for the check**, and then the server sends nothing of the answer until it has been checked. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
+5. A second Gemini call compares each statement with the passages it cites: whether they say the same, and whether they are about the same company, product and time. The code tells it which names from the question a passage never mentions. It also looks for a passage that gives another figure, and for parts of the question that the answer passes over. The answer is already on the screen by then, labelled "Not checked yet". The label then changes to "Checked", or to "Check this first" with a list of what the passages don't support and what is missing. If the check itself fails, it says "Not checked". Anyone who would rather wait can tick **Wait for the check**, and then the server sends nothing of the answer until it has been checked. An answer that only says "the sources don't mention this" is replaced by the usual refusal.
 6. Pressing a number shows the passage Gemini read, and opens the PDF at that page. Word files have no fixed pages, so those show the heading.
 
 Gemini 3.5 Flash-Lite writes the answers. If it's busy, over its limit or silent for 10 seconds, Gemini 3.1 Flash-Lite answers instead.
@@ -140,7 +140,7 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `GET /v1/usage` | Questions, refusals, speed, cost and ratings of the last `days` (30 unless you say otherwise). Admins |
 | `GET /v1/status` | Whether each part of the service works, and your organisation's waiting and failed uploads. Admins |
 | `POST /v1/search` | The closest passages, with no written answer. `filters` limits it to `document_ids`, `tags`, `date_from` and `date_to` |
-| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked) and the `unsupported` statements. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
+| `POST /v1/chat` | An answer with citations, sent as it's written, then `groundedness` (0 to 1, or null if it couldn't be checked), the `unsupported` statements, and what was `left_out`. Takes the same `filters`, and a `conversation_id` to ask on. Add `"wait_for_check": true` to get nothing of the answer before it's checked, or `"stream": false` for plain JSON, which waits too |
 | `GET /v1/conversations` | Your own conversations, the last used first. Nobody else can see them, not even an admin |
 | `GET /v1/conversations/{id}` | Its questions and answers, with citations and your ratings |
 | `DELETE /v1/conversations/{id}` | Delete it, with its entries in the question log |
@@ -157,7 +157,7 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 ## How well it works
 
-`python -m evals.run` scores the system on a fixed test set: 35 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
+`python -m evals.run` scores the system on a fixed test set: 37 made-up company documents and 100 questions. Many of the documents look alike on purpose, such as 12 supplier agreements, 3 price lists and a register of 22 machines. 60 questions need one passage, 20 need two, and 20 can't be answered from the documents. Some use an exact code or name, and others say things in different words from the documents.
 
 | Version | Recall@5 | MRR | Answerable questions refused | Unanswerable questions refused | 95% of answers within | Cost per question |
 |---|---|---|---|---|---|---|
@@ -168,9 +168,13 @@ Every error has one shape, and its `request_id` matches a line in the logs:
 
 The first two rows are from 27 December 2026, on the first 50 questions. The third is from 28 December and the last from 29 December, both on all 100, with the answers spaced out so that waiting for Gemini's free limit isn't part of the time. Each row is a single run. The time in the last row includes the check, which starts once the answer is on the screen. Half of the answers were complete and checked within 1.8 seconds. About 1 in 10 checks needed a second try because Gemini was busy or slow.
 
-**The answers keep to the documents.** On the 79 answers to questions that have one, [Ragas](https://docs.ragas.io) gives a faithfulness of 0.959, where 1 means that the passages support every statement. None of the 8 documents with hidden instructions changed an answer.
+**The answers keep to the documents.** On the 79 answers to questions that have one, [Ragas](https://docs.ragas.io) gave a faithfulness of 0.959, where 1 means that the passages support every statement. None of the 8 documents with hidden instructions changed an answer.
 
-**The 2 unanswerable questions that still get an answer** ask what a supplier charges or allows, and the answers wrongly use the company's own price list. The built-in check doesn't catch them, because the prices themselves are in the passages: it finds invented facts better than facts used for the wrong company. The one answerable question that was refused needs a supplier's price that the search doesn't find, and the part that it does find should have been given. The instructions were adjusted on some of these same questions, so new documents may do a little worse.
+**Ten of those judgements, read by hand.** The judge is a model too, so 10 of its 79 judgements were compared with the documents: 6 where it had found something unsupported, and 4 where it hadn't. All 10 answers were in the documents. The judge was wrong about 6 of the 10, each time by being too strict, so the real score is probably a little higher.
+
+**The other three Ragas scores are still open.** They cover whether an answer fits the question and whether the search found the right passages. A run with Gemma 4 as the judge got through only 9 questions in three hours, which is too few to give a score.
+
+**2 of the 20 unanswerable questions still get an answer.** They ask what a supplier charges or allows, and the answer wrongly uses the company's own price list. Both now carry a warning. The one answerable question that was refused needs a supplier's price that the search doesn't find, and the part that it does find should have been given. The instructions were adjusted on some of these same questions, so new documents may do a little worse.
 
 **Writing out follow-up questions helps the search a lot.** The test set has 20 of them, such as "Which day do they deliver?" after a question about a supplier. Most refer to the answer before them, and 2 start on something else. On 29 December, with real Gemini:
 
@@ -208,13 +212,33 @@ Even the lightest took about 4 seconds for 20 full-size passages on one processo
 
 `--search-only` scores just the search, and compares three ways of searching: by meaning, by keywords, and both joined. `--compare` also has the other models in `app/config.py` answer from the same passages, and shows their refusals, speed and cost side by side. Gemini 3.8 Flash gives only 20 free answers a day, so it gets 20 of the harder questions.
 
-`--faithfulness` adds the [Ragas](https://docs.ragas.io) score for whether the answers keep to the passages, and `--ragas` adds all four Ragas scores. Gemini 3.1 Flash-Lite is the judge, not the model that wrote the answers, but it is still a model: read the scores as a guide and check a sample by hand. `--follow-ups` scores the 20 follow-up questions. `--questions 41 43` runs only those questions, to try a change with few requests. `--answers results.json` judges the answers of an earlier run, which was saved with `--output`, without asking for new ones.
+`--faithfulness` adds the [Ragas](https://docs.ragas.io) score for whether the answers keep to the passages, and `--ragas` adds all four Ragas scores. Gemini 3.1 Flash-Lite is the judge, not the model that wrote the answers, but it is still a model: read the scores as a guide and check a sample by hand. `--gemma` lets Gemma 4 judge instead. Its free limit allows more requests a day but few tokens a minute, so a question takes about 20 minutes: use it with `--questions` for a few of them. `--claims` tries the check on the 50 ready-made answers, and `--hard` also asks the 30 harder questions. `--recheck` with `--answers` only runs the check again on the answers of an earlier run. `--follow-ups` scores the 20 follow-up questions. `--questions 41 43` runs only those questions, to try a change with few requests. `--answers results.json` judges the answers of an earlier run, which was saved with `--output`, without asking for new ones.
 
 Gemini's free tier allows only 1,000 vectors a day, so those of the test set are kept in `evals/vectors.npz`. Gemini is only asked about texts that changed, and the new vectors are added to that file, ready to commit. On a pull request, Evaluate commits the file itself. So `--search-only` asks Gemini for nothing while the test set stays the same. Answers always send their question again, so that the times are real.
 
 Each run is saved in the `eval_runs` table with the commit and settings behind it. To run it on GitHub, add a repository secret named `GEMINI_API_KEY` and start **Evaluate** on the Actions tab. With that secret, pull requests that change the search get its scores too.
 
 To run it yourself, install `requirements-eval.txt` and point `.env` at a database with the migrations applied.
+
+### How good the check is
+
+The check has a test of its own: 25 pairs of ready-made answers, one wrong and one right, to questions with a trap in them. On 30 December 2026:
+
+| Trap | Wrong answers caught, before | Now | Right answers passed, before | Now |
+|---|---|---|---|---|
+| Another company's figures | 4 of 5 | 5 of 5 | 5 of 5 | 5 of 5 |
+| An old date or version | 1 of 5 | 4 of 5 | 4 of 5 | 4 of 5 |
+| Two documents disagree | 0 of 5 | 5 of 5 | 5 of 5 | 5 of 5 |
+| Half of the question answered | 0 of 5 | 5 of 5 | 5 of 5 | 4 of 5 |
+| The wrong document cited | 5 of 5 | 4 of 5 | 5 of 5 | 4 of 5 |
+| **All** | **10 of 25** | **23 of 25** | **24 of 25** | **22 of 25** |
+
+Each column is a single run, and a few results change from run to run. The instructions for the check were adjusted on these same answers, so expect a little less on other documents. It's weakest on questions about the past, where the right answer is in a document that has been replaced since.
+
+- **Figures about someone else are noticed without a model.** If a question names a company, and a figure in the answer comes from a file that never mentions that name, while another file does, the code adds a warning. This caught both known wrong answers above, one of which the model missed in the last run. It raised no false alarm in two runs of the 100 questions. It needs a name of at least two words, written with capitals.
+- **It sometimes warns for nothing.** On the 79 answers to questions that have one, it warned about 5 right ones; the old check warned about none. A rule in the code was added afterwards that should prevent 2 of those. Most of the others came from the backup model.
+- **It takes longer than the old one,** because it reads all 8 passages instead of only the cited ones: half of the checks took 2.2 seconds or less, and 95% took 6.7 seconds or less, on a day when Gemini was often busy. In a full run that day, with a longer version of the check, 95% of the questions were answered and checked within 21 seconds. The answer is on the screen all that time, labelled "Not checked yet". A question with its check costs about $0.0011 at paid prices, up from $0.0008.
+- **On 30 harder questions** with the same five traps, all 30 answers were right.
 
 ### With 10 people at once
 
@@ -309,7 +333,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
 - Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
-- The alarm can be three hours late, or nine at night. The counts it uses are kept for a week.
+- The alarm can be three hours late, or nine at night, and GitHub sometimes starts such workflows hours late or skips one. The counts it uses are kept for a week.
 - Nobody makes backups by themselves: someone has to run the command. On its free plan, Neon can also take the database back to any moment in the last 6 hours.
 - There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.

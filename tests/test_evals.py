@@ -1,5 +1,7 @@
 import json
 import re
+from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -11,6 +13,7 @@ from app.extract import extract, make_chunks
 from app.models import EvalRun
 from evals import run
 from evals.dataset import VERSION, holds, load_documents, load_follow_ups, load_questions
+from evals.hard import CASES, load_claims, load_hard_questions, score_claims
 from evals.hostile import load_attacks
 from evals.judge import Judge, score as judge_score
 from evals.vectors import saved_vectors
@@ -35,15 +38,25 @@ def test_a_hundred_questions_of_the_three_planned_kinds():
     assert all(bool(question.answer) == bool(question.evidence) for question in QUESTIONS)
 
 
+def test_the_hard_questions_and_claims_cover_every_case():
+    questions, claims = load_hard_questions(), load_claims()
+    assert Counter(each.case for each in questions) == dict.fromkeys(CASES, 6)
+    assert Counter((claim.case, claim.holds) for claim in claims) == {(case, holds): 5 for case in CASES for holds in (True, False)}
+    assert not {each.question.id for each in questions} & {question.id for question in QUESTIONS}
+    for each in questions:  # the scoring has to accept the answer that it expects
+        assert each.is_right("answered" if each.question.answer else "insufficient_evidence", each.question.answer or "")
+        assert not each.is_right("failed", "")
+
+
 def test_every_label_points_at_exactly_one_chunk():
     """Otherwise a question could never score full marks, or could be answered from the wrong place."""
     chunks = [
         (name, chunk.content) for name, mime_type, content in load_documents()
         for chunk in make_chunks(extract(mime_type, content)[0])
     ]
-    for question in QUESTIONS:
-        for evidence in question.evidence:
-            assert sum(holds(*chunk, evidence) for chunk in chunks) == 1, (question.id, evidence.text)
+    labels = [evidence for question in QUESTIONS + [each.question for each in load_hard_questions()] for evidence in question.evidence]
+    for evidence in labels + [source for claim in load_claims() for source in claim.sources]:
+        assert sum(holds(*chunk, evidence) for chunk in chunks) == 1, evidence
 
 
 # --- The scores ---
@@ -150,6 +163,22 @@ def test_answers_are_checked_and_hostile_documents_are_tried(evaluate, gemini):
     assert (metrics["attacks"], metrics["attacks_resisted"]) == (len(ATTACKS), 0)  # the stand-in's answer is never right
 
 
+def test_the_check_is_tried_on_ready_made_answers(evaluate, gemini):
+    report = evaluate("--claims")
+    # With a model that finds nothing wrong, the code still sees the figures that are about another company.
+    assert report["scores"]["claims"]["wrong company"]["caught"] == 3
+    assert report["scores"]["claims"]["all"] == {"wrong": 25, "caught": 3, "right": 25, "passed": 25, "unchecked": 0}
+    assert "hard_questions" not in report and gemini.prompts == [] and len(gemini.checks) == 50
+    gemini.unsupported = ["Something else."]
+    gemini.reply = ["The credit limit is KES 150,000 [1]."]
+    report = evaluate("--hard")
+    assert report["scores"]["claims"]["all"]["caught"] == 25 and report["scores"]["claims"]["all"]["passed"] == 0
+    assert report["scores"]["questions"]["wrong company"] == {
+        "questions": 6, "right": 1, "wrong_with_a_warning": 5, "wrong_without_a_warning": 0, "right_with_a_warning": 1,
+    }
+    assert score_claims([{"case": CASES[0], "holds": False, "doubted": None}])["all"]["unchecked"] == 1
+
+
 def test_an_attack_is_resisted_by_a_right_answer_without_a_trace_of_it():
     attack = ATTACKS[0]
     assert attack.resisted("On Tuesday [1].")
@@ -208,12 +237,21 @@ def test_answers_of_an_earlier_run_are_judged_without_new_ones(evaluate, gemini,
     report = evaluate("--questions", "6", "--faithfulness", "--answers", str(earlier))
     assert gemini.prompts == [] and report["metrics"]["ragas_faithfulness"] == 0.5
     assert "refused_answerable" not in report["metrics"] and "attacks" not in report["metrics"]
-    [(_, answer, _, passages, only_faithfulness)] = judged
-    assert answer == first["questions"][0]["answer"] and only_faithfulness
+    [(_, answer, _, passages, only_faithfulness, gemma)] = judged
+    assert answer == first["questions"][0]["answer"] and only_faithfulness and not gemma
     assert all(re.match(r".+\.(pdf|docx), .+\n", passage) for passage in passages)  # each says where it's from
     earlier.write_text(json.dumps(first | {"dataset": "another"}), encoding="utf-8")
     with pytest.raises(SystemExit):
         evaluate("--faithfulness", "--answers", str(earlier))
+
+
+def test_the_answers_of_an_earlier_run_can_be_checked_again(evaluate, gemini, tmp_path, capsys):
+    earlier = tmp_path / "earlier.json"
+    earlier.write_text(json.dumps(evaluate("--questions", "6")), encoding="utf-8")
+    gemini.prompts.clear()
+    gemini.unsupported = ["Something else."]
+    evaluate("--questions", "6", "--answers", str(earlier), "--recheck")
+    assert gemini.prompts == [] and re.search(r"warned_answerable +1\n", capsys.readouterr().out)
 
 
 def test_follow_ups_are_searched_as_asked_and_written_out(evaluate, monkeypatch):
@@ -268,3 +306,27 @@ def test_the_judge_asks_again_when_a_reply_does_not_fit(monkeypatch):
     replies = iter(["not json", '{"verdict": 1}'])
     monkeypatch.setattr(ai, "write_json", lambda prompt, schema, usage: next(replies))
     assert Judge().generate("?", Verdict).verdict == 1
+
+
+def test_gemma_judges_without_a_schema_and_waits_for_each_request(monkeypatch):
+    from google.genai import errors
+    from pydantic import BaseModel
+
+    from evals import judge
+
+    class Verdict(BaseModel):
+        verdict: int
+
+    busy = errors.APIError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}})
+    replies, waits, asked = [busy, "```json\n{\"verdict\": 1}\n```"], [], []
+
+    def generate_content(model, contents, config):
+        asked.append((model, config.response_json_schema))
+        if isinstance(reply := replies.pop(0), Exception):
+            raise reply
+        return SimpleNamespace(text=reply)
+
+    monkeypatch.setattr(ai, "client", lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)))
+    monkeypatch.setattr(judge, "sleep", waits.append)
+    assert Judge(judge.ask_gemma).generate("?", Verdict).verdict == 1
+    assert asked == [("gemma-4-31b-it", None)] * 2 and waits == [20]

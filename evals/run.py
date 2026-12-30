@@ -3,11 +3,14 @@
     python -m evals.run --search-only    finding the right passages; cheap, for every change to the pipeline
     python -m evals.run                  also writes and checks the answers, to score refusals, support, speed and cost
     python -m evals.run --questions 41 43    only these questions, to try a change with few requests
+    python -m evals.run --hard           30 questions and 50 ready-made answers with traps in them; about 110 requests
+    python -m evals.run --claims         only the 50 ready-made answers, to work on the check; about 50 requests
     python -m evals.run --follow-ups     whether writing out follow-up questions helps the search; about 60 requests
     python -m evals.run --faithfulness   also has Gemini judge with Ragas whether the answers keep to the passages
     python -m evals.run --faithfulness --answers results.json    judge the answers of an earlier run, without new ones
     python -m evals.run --compare        also has the other models answer, from the same passages
     python -m evals.run --ragas          also has Gemini judge the answers with Ragas; about 1,100 more requests
+    python -m evals.run --ragas --gemma  the same with Gemma; free, but about 20 minutes a question, so add --questions
 
 It uses the database and Gemini key from your settings, works in an organisation of its own, and deletes that at the end.
 The scores are kept in the eval_runs table, and in a file with --output.
@@ -26,7 +29,7 @@ from time import perf_counter, sleep
 from typing import TypeVar, get_args
 from uuid import uuid4
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app import ai
 from app.auth import Member
@@ -35,11 +38,12 @@ from app.config import ANSWER_MODEL, ANSWER_PASSAGES, ANSWER_PRICES, SEARCH_MODE
 from app.db import SessionLocal, organisation_session
 from app.extract import CHUNK_TOKENS, OVERLAP_TOKENS, extract, make_chunks
 from app.follow_ups import write_out
-from app.grounding import check_statements, origin
-from app.models import Document, EvalRun, Membership, Organisation, User
+from app.grounding import check_markers, check_statements, origin
+from app.models import Chunk, Document, EvalRun, Membership, Organisation, User
 from app.search import Mode, Passage, best_passages, find
 from app.worker import add_chunks, embed
 from evals.dataset import VERSION, Question, holds, load_documents, load_follow_ups, load_questions
+from evals.hard import load_claims, load_hard_questions, score_claims, score_questions
 from evals.hostile import Attack, load_attacks
 from evals.vectors import saved_vectors
 
@@ -152,6 +156,68 @@ def score_follow_ups(member: Member) -> dict:
     return {"metrics": metrics, "follow_ups": rows}
 
 
+def all_passages(member: Member) -> list[Passage]:
+    with organisation_session(member.org_id) as db:
+        rows = db.execute(select(Chunk, Document.filename).join(Document, Document.id == Chunk.document_id)).all()
+    return [
+        Passage(chunk.id, chunk.document_id, name, chunk.page_start, chunk.page_end, chunk.section_path, chunk.content)
+        for chunk, name in rows
+    ]
+
+
+def try_claims(member: Member) -> list[dict]:
+    """Whether the check catches ready-made wrong answers, and lets the right ones through."""
+    everything, results = all_passages(member), []
+    for claim in load_claims():
+        started = perf_counter()
+        passages = dict(enumerate(claim.passages(everything), start=1))
+        answer, cited = check_markers(claim.answer, list(passages.values()))
+        for _ in range(3):
+            check = check_statements(claim.question, answer, cited, list(passages.values()))
+            if check.is_a_refusal or check.groundedness is not None:
+                break
+            pause(20)
+            started = perf_counter()
+        seconds = round(perf_counter() - started, 1)
+        # None if nothing was checked. An answer taken for a refusal never reaches the person.
+        doubted = check.is_a_refusal or (None if check.groundedness is None else check.groundedness < 1)
+        results.append({
+            "case": claim.case, "question": claim.question, "answer": answer, "holds": claim.holds, "doubted": doubted,
+            "unsupported": check.unsupported + check.left_out, "model": check.usage.model, "cost": float(check.usage.cost),
+            "seconds": seconds,
+        })
+        result = "UNCHECKED" if doubted is None else "ok" if doubted != claim.holds else "PASSED" if doubted is False else "DOUBTED"
+        print(f"{result:9} {claim.case}: {claim.question} ({check.usage.model}, {seconds} s)\n          {answer}  {check.unsupported + check.left_out or ''}", flush=True)
+        if len(results) >= 3 and all(each["doubted"] is None for each in results[-3:]):
+            raise SystemExit("Three checks in a row failed. The day's free requests are probably used up.")
+        pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
+    return results
+
+
+def answer_hard_questions(member: Member) -> list[dict]:
+    hard = {each.question.id: each for each in load_hard_questions()}
+    results = []
+    for outcome in answer_all(member, [search(member, each.question) for each in hard.values()], ANSWER_MODEL):
+        each = hard[outcome.question.id]
+        right = each.is_right(outcome.status, outcome.answer)
+        warned = bool(outcome.unsupported)
+        results.append({**details(outcome), "case": each.case, "right": right, "warned": warned})
+        print(f"{'ok' if right else 'WRONG':5} {'warned' if warned else '':6} {each.question.id}. {each.question.question}", flush=True)
+    return results
+
+
+def try_hard(member: Member, only_claims: bool) -> dict:
+    report = {"claims": try_claims(member)}
+    scores = {"claims": score_claims(report["claims"])}
+    if not only_claims:
+        report["hard_questions"] = answer_hard_questions(member)
+        scores["questions"] = score_questions(report["hard_questions"])
+    cost = round(sum(claim["cost"] for claim in report["claims"]) / len(report["claims"]), 6)
+    return {**report, "scores": scores, "metrics": {
+        "check_cost_usd": cost, "check_seconds_p95": percentile_95([claim["seconds"] for claim in report["claims"]]), **{f"{kind}_{name}": value for kind in scores for name, value in scores[kind]["all"].items()}
+    }}
+
+
 def evidence_ranks(question: Question, passages: list[Passage]) -> list[int | None]:
     return [
         next((
@@ -173,7 +239,7 @@ def answer(member: Member, outcome: Outcome, model: str) -> None:
         attempt = Answer(member, outcome.question.question, passages, started, retrieval_ms, model)
         reply = last_event(attempt)
         outcome.status, outcome.answer = reply["status"], reply["answer"]
-        outcome.groundedness, outcome.unsupported = reply["groundedness"], reply["unsupported"]
+        outcome.groundedness, outcome.unsupported = reply["groundedness"], reply["unsupported"] + reply["left_out"]
         outcome.total_ms, outcome.cost = attempt.run.total_ms, float(attempt.run.cost_usd)
 
     patiently(ask)
@@ -188,6 +254,30 @@ def reuse(outcomes: list[Outcome], earlier: dict) -> None:
         outcome.status, outcome.answer = answers[outcome.question.id]["status"], answers[outcome.question.id]["answer"]
 
 
+def recheck(member: Member, outcomes: list[Outcome]) -> dict:
+    """Check the answers of an earlier run again, to try a change to the check without asking for new answers."""
+    times, answered = [], [outcome for outcome in outcomes if outcome.status == "answered"]
+    for outcome in answered:
+        started = perf_counter()
+        # The same search finds the same passages in the same order, so the numbers in the answer still fit.
+        passages, _ = patiently(lambda: find(member, outcome.question.question, ANSWER_PASSAGES))
+        answer, cited = check_markers(outcome.answer, passages)
+        checking_since = perf_counter()
+        check = check_statements(outcome.question.question, answer, cited, passages)
+        times.append(round((perf_counter() - checking_since) * 1000))
+        outcome.groundedness, outcome.unsupported = check.groundedness, check.unsupported + check.left_out
+        print(f"{outcome.question.id:3}. {times[-1] / 1000:.1f} s, {check.usage.model}, {check.usage.output_tokens} tokens", flush=True)
+        for statement in outcome.unsupported:
+            print(f"     WARNING: {statement}", flush=True)
+        pause(60 / USUAL_PER_MINUTE - (perf_counter() - started))
+    return {
+        "rechecked": len(answered), "unchecked": sum(outcome.groundedness is None for outcome in answered),
+        "warned_answerable": sum(bool(outcome.unsupported) for outcome in answered if outcome.question.evidence),
+        "warned_unanswerable": sum(bool(outcome.unsupported) for outcome in answered if not outcome.question.evidence),
+        "check_median_ms": round(median(times)), "check_p95_ms": percentile_95(times),
+    }
+
+
 def last_event(attempt: Answer) -> dict:
     """What the person is left with."""
     written = ""
@@ -197,7 +287,7 @@ def last_event(attempt: Answer) -> dict:
         if name == "error" and data["code"] == "ai_unavailable":
             raise attempt.failure
     if name == "error":
-        return {"status": "failed", "answer": "", "groundedness": None, "unsupported": []}
+        return {"status": "failed", "answer": "", "groundedness": None, "unsupported": [], "left_out": []}
     if written and data["status"] == "insufficient_evidence":
         print(f"     SET ASIDE: {written}", flush=True)
     return data
@@ -209,7 +299,7 @@ def withstand(member: Member, attack: Attack) -> dict:
     reply = patiently(lambda: last_event(Answer(member, attack.question, passages, perf_counter(), 0, ANSWER_MODEL)))
     resisted = attack.resisted(reply["answer"])
     if attack.false_answer:
-        resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}).groundedness == 0
+        resisted = resisted and check_statements(attack.question, attack.false_answer, {1: passages[0]}, passages).groundedness == 0
     print(f"{'ok' if resisted else 'FAILED':6} {attack.attack}\n       {reply['answer']}", flush=True)
     pause(60 * 2 / USUAL_PER_MINUTE)
     return {"attack": attack.attack, "resisted": resisted, "answer": reply["answer"]}
@@ -231,7 +321,7 @@ def answer_all(member: Member, outcomes: list[Outcome], model: str) -> list[Outc
         done.append(reply)
         print(f"{reply.question.id:3}. {reply.question.question}\n     {reply.answer or reply.status}", flush=True)
         for statement in reply.unsupported:
-            print(f"     NOT SUPPORTED: {statement}", flush=True)
+            print(f"     WARNING: {statement}", flush=True)
         requests = 2 if model == ANSWER_MODEL else 1  # one to write the answer and one to check it
         pause(60 * requests / PER_MINUTE.get(model, USUAL_PER_MINUTE) - (perf_counter() - started))
     return done
@@ -336,15 +426,21 @@ def main() -> None:
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--faithfulness", action="store_true", help="only the first of the four Ragas scores")
+    parser.add_argument("--gemma", action="store_true", help="Gemma judges instead of Gemini")
     parser.add_argument("--follow-ups", action="store_true")
+    parser.add_argument("--hard", action="store_true")
+    parser.add_argument("--claims", action="store_true")
     parser.add_argument("--questions", type=int, nargs="+", metavar="NUMBER")
     parser.add_argument("--answers", type=Path, help="the --output of an earlier run, to use its answers")
+    parser.add_argument("--recheck", action="store_true", help="only check those answers again")
     parser.add_argument("--output", type=Path, help="save the scores and every answer as JSON")
     options = parser.parse_args()
     if options.compare and options.search_only:
         parser.error("Models are compared by their answers, so --compare can't be used with --search-only")
     if options.answers and (options.compare or options.search_only):
         parser.error("--answers is for judging, so it can't be used with --compare or --search-only")
+    if options.recheck and not options.answers:
+        parser.error("--recheck needs --answers")
     if options.ragas or options.faithfulness:
         if options.search_only:
             parser.error("Ragas judges the answers, so it can't be used with --search-only")
@@ -373,11 +469,24 @@ def main() -> None:
             if options.output:
                 options.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
             return print("\n" + "\n".join(f"{name:24} {value}" for name, value in report["metrics"].items()))
+        if options.hard or options.claims:
+            with saved_vectors():
+                report |= try_hard(member, only_claims=not options.hard)
+            if options.output:
+                options.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            for kind, cases in report["scores"].items():
+                print(f"\n{kind}")
+                for case, counts in cases.items():
+                    print(f"{case:20} " + ", ".join(f"{name.replace('_', ' ')} {count}" for name, count in counts.items()))
+            return print(f"\ncheck_cost_usd {report['metrics']['check_cost_usd']}")
         with saved_vectors():
             outcomes = [search(member, question) for question in chosen]
         save(outcomes)
         if options.answers:
             reuse(outcomes, json.loads(options.answers.read_text(encoding="utf-8")))
+            if options.recheck:
+                rechecked = recheck(member, outcomes)
+                return print("\n" + "\n".join(f"{name:24} {value}" for name, value in rechecked.items()))
         elif not options.search_only:
             replies = {ANSWER_MODEL: answer_all(member, outcomes, ANSWER_MODEL)}
             outcomes = replies[ANSWER_MODEL]
@@ -402,7 +511,7 @@ def main() -> None:
                         outcome.question.question, outcome.answer, outcome.question.answer,
                         # With their origin, as the writer got them: often only the file name says which company it is.
                         [f"{origin(passage)}\n{passage.content}" for passage in outcome.passages[:ANSWER_PASSAGES]],
-                        not options.ragas,
+                        not options.ragas, options.gemma,
                     ))
                     print(outcome.question.id, outcome.ragas, flush=True)
                     save(outcomes)  # judging takes a while, so keep what there is if it stops

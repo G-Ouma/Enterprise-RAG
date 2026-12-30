@@ -6,6 +6,7 @@ from sqlalchemy import func, insert, select, text
 
 from app import ai, chat
 from app.db import organisation_session
+from app.grounding import Statement, check_markers, figures_from_elsewhere, not_named
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun, QueryRunChunk
 from app.search import Filters, Passage, join_rankings, nearest_passages
 from tests import files
@@ -211,6 +212,7 @@ def test_the_stream_sends_pieces_then_the_checked_answer(api, acme, lease, gemin
     assert [citation["marker"] for citation in events[3][1]["citations"]] == [1]
     assert events[4][1] == {  # there is no source 9
         "status": "answered", "answer": "On the fifth [1].", "groundedness": 1.0, "unsupported": [],
+        "left_out": [],
     }
 
 
@@ -247,10 +249,60 @@ def test_statements_the_sources_do_not_support_are_named(api, acme, lease, gemin
     assert (reply["status"], reply["groundedness"]) == ("answered", 0.5)
     assert reply["unsupported"] == ["Late payment costs 5 percent."]
     [asked] = gemini.checks
-    assert "The rent is due on the fifth." in asked and "Pets" not in asked  # only the passages it cites
+    cited, others = asked.split("<other_source", 1)  # it also sees what was found and not cited
+    assert "The rent is due on the fifth." in cited and "Pets" not in cited and "Pets need permission." in others
     assert "<answer>On the fifth [1]. Late payment costs 5 percent [1].</answer>" in asked
     [run] = rows(acme, QueryRun)
     assert run.groundedness == 0.5 and run.config["check_model"] == "gemini-3.5-flash-lite"
+
+
+def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
+    gemini.reply = ["On the fifth [1]."]
+    gemini.left_out = [
+        {"kind": "another figure", "note": "The other lease says the ninth."},
+        {"kind": "older version", "note": "It was the first."}, {"kind": "further detail", "note": "Pets."},
+        {"kind": "unanswered part", "note": "Where to pay is missing."},
+    ]
+    reply = acme.ask(api, "When is the rent due?").json()
+    assert (reply["groundedness"], reply["unsupported"], reply["left_out"]) == (0.5, [], ["The other lease says the ninth."])
+    reply = acme.ask(api, "When is the rent due, and where do I pay?").json()
+    assert reply["left_out"] == ["The other lease says the ninth.", "Where to pay is missing."]
+
+
+@pytest.mark.parametrize("question, never", [
+    ("What do we pay Lake Salt for salt?", ""),
+    ("How much do we pay Rift Valley Millers for BN-320 in May?", "Rift Valley Millers, BN-320"),
+    ("Is Lake Salt's or Meru Lentil Traders' price lower?", "Meru Lentil Traders"),
+    ("Can I pay KES 500 on Mondays? Who says so?", ""),
+])
+def test_the_checker_is_told_which_names_a_source_never_mentions(question, never):
+    passage = Passage(None, None, "Agreement - Lake  Salt.pdf", 1, 1, None, "Salt costs KES 38.")
+    assert not_named(question, passage) == never
+
+
+@pytest.mark.parametrize("question, answer, warned", [
+    ("What discount does Lake Salt give?", "7 percent above KES 250,000 [2].", True),
+    ("What discount does Lake Salt give?", "2 percent [1], and 7 percent [1, 2].", True),
+    ("What discount does Lake Salt give?", "2 percent [1]. FL-310 is in our price list [2].", False),
+    ("What discount does Lake Salt give above KES 250,000?", "None above KES 250,000 [2].", False),
+    ("What discount does Acacia Foods give?", "7 percent [2].", False),  # nobody writes their own company's name
+    ("What discount do we give?", "7 percent [2].", False),
+])
+def test_a_figure_from_a_file_about_someone_else_is_noticed_without_a_model(question, answer, warned):
+    found = [
+        Passage(1, 1, "Agreement - Lake Salt.pdf", 1, 1, None, "A discount of 2 percent."),
+        Passage(2, 2, "Price list.docx", None, None, None, "FL-310: 7 percent above KES 250,000."),
+    ]
+    answer, cited = check_markers(answer, found)
+    warnings = figures_from_elsewhere(question, answer, cited, found)
+    assert bool(warnings) == warned
+    if warned:
+        assert "7" in warnings[0] and warnings[0].endswith("about Lake Salt: Price list.docx doesn't mention that name.")
+
+
+def test_the_same_words_about_someone_else_are_no_support():
+    about = {"statement": "8%", "source_words": "8%", "statement_is_about": "A", "source_is_about": "B"}
+    assert not Statement(**about, source_says_so=True, about_the_same=False).supported
 
 
 def test_a_refusal_needs_no_check(api, acme, lease, gemini):
@@ -282,13 +334,16 @@ def test_another_model_checks_when_the_first_cannot_and_a_failed_check_keeps_the
 
     monkeypatch.setattr(ai, "write_json", write_json)
     replies[:] = [ai.AIUnavailable(), json.dumps({
-        "statements": [{"statement": "On the fifth.", "reason": "", "supported": True}], "answers_something": True,
+        "statements": [{
+            "statement": "On the fifth.", "source_words": "", "statement_is_about": "", "source_is_about": "",
+            "source_says_so": True, "about_the_same": True,
+        }], "left_out": [], "answers_something": True,
     })]
     assert acme.ask(api, "When?").json()["groundedness"] == 1.0
     assert asked == [("gemini-3.5-flash-lite", False), ("gemini-3.1-flash-lite", False)]
     [run] = rows(acme, QueryRun)
     assert (run.input_tokens, float(run.cost_usd), run.config["check_model"]) == (2000, 0.00095, "gemini-3.1-flash-lite")
-    nothing_compared = '{"statements": [], "answers_something": true}'
+    nothing_compared = '{"statements": [], "left_out": [], "answers_something": true}'
     for replies[:] in (["not json", RuntimeError()], [nothing_compared]):
         reply = acme.ask(api, "When?").json()
         assert (reply["status"], reply["groundedness"], reply["unsupported"]) == ("answered", None, [])

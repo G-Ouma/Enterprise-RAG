@@ -74,8 +74,9 @@ class ChatOut(BaseModel):
     status: str
     answer: str
     citations: list[CitationOut]
-    groundedness: float | None  # share of the statements that the cited passages support; null if it wasn't checked
-    unsupported: list[str]  # the other statements, in the checker's words
+    groundedness: float | None  # 1 if the check found nothing wrong, lower with each problem; null if it wasn't checked
+    unsupported: list[str]  # statements that the cited passages don't support, in the checker's words
+    left_out: list[str]  # a passage that says something else, or a part of the question that the answer passes over
 
 
 @router.post("/chat", response_model=ChatOut, responses={200: {
@@ -192,7 +193,7 @@ class Answer:
             if cited:
                 checking_since = time.perf_counter()
                 try:
-                    check = check_statements(self.question, answer, cited)
+                    check = check_statements(self.question, answer, cited, self.passages)
                 finally:
                     self.run.check_ms = milliseconds_since(checking_since)
                 if check.is_a_refusal:  # so it's shown and counted like any other
@@ -203,6 +204,7 @@ class Answer:
         # The answer can differ from the pieces already sent, so it's repeated in full.
         yield "done", {
             "status": status, "answer": answer, "groundedness": check.groundedness, "unsupported": check.unsupported,
+            "left_out": check.left_out,
         }
 
     def save(self, status: str, answer: str, cited: dict[int, Passage], check: Check = Check()) -> None:

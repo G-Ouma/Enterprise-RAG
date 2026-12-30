@@ -53,7 +53,13 @@ class PretendGemini(BaseHTTPRequestHandler):
             return
         if ":generateContent" in self.path:
             sleep(CHECK_SECONDS)
-            verdict = {"statements": [{"statement": "x", "reason": "x", "supported": True}], "answers_something": True}
+            verdict = {
+                "statements": [{
+                    "statement": "x", "source_words": "x", "statement_is_about": "x", "source_is_about": "x",
+                    "source_says_so": True, "about_the_same": True,
+                }],
+                "left_out": [], "answers_something": True,
+            }
             found = reply(json.dumps(verdict), True)
         else:
             sleep(EMBED_SECONDS)
