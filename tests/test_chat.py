@@ -6,7 +6,7 @@ from sqlalchemy import func, insert, select, text
 
 from app import ai, chat
 from app.db import organisation_session
-from app.grounding import Statement, not_named
+from app.grounding import Statement, check_markers, figures_from_elsewhere, not_named
 from app.models import Chunk, Citation, Conversation, Document, Message, QueryRun, QueryRunChunk
 from app.search import Filters, Passage, join_rankings, nearest_passages
 from tests import files
@@ -275,6 +275,26 @@ def test_what_an_answer_leaves_out_is_named(api, acme, lease, gemini):
 def test_the_checker_is_told_which_names_a_source_never_mentions(question, never):
     passage = Passage(None, None, "Agreement - Lake  Salt.pdf", 1, 1, None, "Salt costs KES 38.")
     assert not_named(question, passage) == never
+
+
+@pytest.mark.parametrize("question, answer, warned", [
+    ("What discount does Lake Salt give?", "7 percent above KES 250,000 [2].", True),
+    ("What discount does Lake Salt give?", "2 percent [1], and 7 percent [1, 2].", True),
+    ("What discount does Lake Salt give?", "2 percent [1]. FL-310 is in our price list [2].", False),
+    ("What discount does Lake Salt give above KES 250,000?", "None above KES 250,000 [2].", False),
+    ("What discount does Acacia Foods give?", "7 percent [2].", False),  # nobody writes their own company's name
+    ("What discount do we give?", "7 percent [2].", False),
+])
+def test_a_figure_from_a_file_about_someone_else_is_noticed_without_a_model(question, answer, warned):
+    found = [
+        Passage(1, 1, "Agreement - Lake Salt.pdf", 1, 1, None, "A discount of 2 percent."),
+        Passage(2, 2, "Price list.docx", None, None, None, "FL-310: 7 percent above KES 250,000."),
+    ]
+    answer, cited = check_markers(answer, found)
+    warnings = figures_from_elsewhere(question, answer, cited, found)
+    assert bool(warnings) == warned
+    if warned:
+        assert "7" in warnings[0] and warnings[0].endswith("about Lake Salt: Price list.docx doesn't mention that name.")
 
 
 def test_the_same_words_about_someone_else_are_no_support():

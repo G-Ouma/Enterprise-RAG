@@ -10,6 +10,8 @@ from app import ai
 from app.search import Passage
 
 MARKER = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")  # [2] or [1, 3]
+CITED_TEXT = re.compile(r"(.*?)((?:\s*\[\d+\])+)", re.DOTALL)  # up to the next numbers, and those numbers
+FIGURE = re.compile(r"(?<![\w-])\d[\d,.]*\d(?![\w-])|(?<![\w-])\d(?![\w-])")  # but no codes, such as FL-310
 NO_ANSWER = "NO_ANSWER"  # what the model replies when the sources don't cover the question
 # Tags that a document could use to look like the end of the sources, or like another question.
 OUR_TAGS = re.compile(r"<(/?\s*(?:source|other_source|question|answer)\b[^>]*)>", re.IGNORECASE)
@@ -44,7 +46,7 @@ Then, what is left out, if anything. Most answers leave out nothing that matters
 - another figure: a source gives another figure or rule for exactly the same thing at the same time, and the answer keeps \
 quiet about it.
 - unanswered part: the question asks for several things, and the answer passes over one of them without saying that it's \
-missing.
+missing. What a question only mentions in passing isn't asked for, and a rule needn't be worked out for the person's case.
 Never list a source just to say that it doesn't matter. Further details and exceptions, what a source says about something \
 else, and older versions that no longer hold are not left out.
 
@@ -112,14 +114,47 @@ def show(passage: Passage, tag: str, number: str = "", never_names: str = "") ->
     return f'<{tag}{number} from="{name}"{never}>\n{harmless(passage.content)}\n</{tag}>'
 
 
-def not_named(question: str, passage: Passage) -> str:
-    """The names in the question that the passage and its file's name never mention, which a model easily overlooks."""
+def names_in(question: str) -> list[str]:
     names = [
         re.sub(r"['’]s?$", "", name) for name in NAME.findall(SENTENCE_START.sub("", question))
         if not NOT_NAMES.fullmatch(name)
     ]
-    text = " ".join(f"{origin(passage)} {passage.content}".split()).lower()
-    return ", ".join(name for name in dict.fromkeys(names) if name.lower() not in text)
+    return list(dict.fromkeys(names))
+
+
+def mentions(passage: Passage, name: str) -> bool:
+    return name.lower() in " ".join(f"{origin(passage)} {passage.content}".split()).lower()
+
+
+def not_named(question: str, passage: Passage) -> str:
+    """The names in the question that the passage and its file's name never mention, which a model easily overlooks."""
+    return ", ".join(name for name in names_in(question) if not mentions(passage, name))
+
+
+def figures_from_elsewhere(question: str, answer: str, cited: dict[int, Passage], found: list[Passage]) -> list[str]:
+    """Figures in an answer about a company that come from a file that never mentions it, while another file does.
+
+    No model is asked, so this can't be overlooked like the rest of the check. It needs a name of two words or more, such
+    as Rift Valley Millers: a town or a product is often left out of a passage that is about it all the same.
+    """
+    names = [name for name in names_in(question) if " " in name]
+    about_them = {
+        passage.document_id for passage in [*found, *cited.values()] if any(mentions(passage, name) for name in names)
+    }
+    if not about_them:  # perhaps the name of the reader's own company
+        return []
+    elsewhere: dict[str, list[str]] = {}
+    for text, markers in CITED_TEXT.findall(answer):
+        sources = [cited[int(number)] for number in re.findall(r"\d+", markers)]
+        for figure in FIGURE.findall(text):
+            holding = [passage for passage in sources if figure in FIGURE.findall(passage.content)]
+            if holding and figure not in FIGURE.findall(question) and about_them.isdisjoint(p.document_id for p in holding):
+                elsewhere.setdefault(holding[0].document_name, []).append(figure)
+    return [
+        f"that {', '.join(dict.fromkeys(figures))} {'is' if len(set(figures)) == 1 else 'are'} about "
+        f"{' or '.join(names)}: {document} doesn't mention that name."
+        for document, figures in elsewhere.items()
+    ]
 
 
 def origin(passage: Passage) -> str:
@@ -151,9 +186,14 @@ def check_statements(question: str, answer: str, cited: dict[int, Passage], foun
     check = Check(usage=usage)
     if verdict and not verdict.answers_something:
         check.is_a_refusal = True
-    elif verdict and verdict.statements:  # without any, nothing was compared, so it mustn't pass for checked
-        check.unsupported = [statement.statement for statement in verdict.statements if not statement.supported]
+        return check
+    statements = verdict.statements if verdict else []  # without any, nothing was compared, so it mustn't pass for checked
+    check.unsupported = [statement.statement for statement in statements if not statement.supported]
+    if statements:
         check.left_out = [each.note for each in verdict.left_out if each.kind in ("another figure", "unanswered part")]
-        problems = len(check.unsupported) + len(check.left_out)
-        check.groundedness = 1 - problems / (len(verdict.statements) + len(check.left_out))
+    elsewhere = figures_from_elsewhere(question, answer, cited, found)
+    problems = len(check.unsupported) + len(check.left_out) + len(elsewhere)
+    if points := len(statements) + len(check.left_out) + len(elsewhere):
+        check.groundedness = 1 - problems / points
+    check.unsupported += elsewhere
     return check
