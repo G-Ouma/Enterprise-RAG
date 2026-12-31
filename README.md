@@ -172,7 +172,16 @@ The first two rows are from 27 December 2026, on the first 50 questions. The thi
 
 **Ten of those judgements, read by hand.** The judge is a model too, so 10 of its 79 judgements were compared with the documents: 6 where it had found something unsupported, and 4 where it hadn't. All 10 answers were in the documents. The judge was wrong about 6 of the 10, each time by being too strict, so the real score is probably a little higher.
 
-**The other three Ragas scores are still open.** They cover whether an answer fits the question and whether the search found the right passages. A run with Gemma 4 as the judge got through only 9 questions in three hours, which is too few to give a score.
+**All four Ragas scores, on a sample.** Judging every answer on all four takes about 1,100 requests, more than the free limit allows in a day. So Gemini 3.1 Flash-Lite judged every fourth question that has an answer, 20 in all, on 31 December 2026:
+
+| Ragas score | What it asks | Result |
+|---|---|---|
+| Faithfulness | Do the passages support every statement? | 0.925 |
+| Answer relevancy | Does the answer fit the question? | 0.847 |
+| Context recall | Do the passages hold everything the right answer needs? | 1.0 |
+| Context precision | Do the useful passages come first? | 0.625 |
+
+The last score is lower than the search deserves. Ragas looks at one passage at a time, and 6 of the 20 answers need two passages together. The judge called each of those passages useless by itself, so all 6 scored 0, although the search had both passages among its first three. The other 14 averaged 0.893. With 20 questions, one answer moves a score by up to 0.05.
 
 **2 of the 20 unanswerable questions still get an answer.** They ask what a supplier charges or allows, and the answer wrongly uses the company's own price list. Both now carry a warning. The one answerable question that was refused needs a supplier's price that the search doesn't find, and the part that it does find should have been given. The instructions were adjusted on some of these same questions, so new documents may do a little worse.
 
@@ -345,7 +354,7 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Automatic nightly backups instead of running the command by hand.
 - Permissions per document or folder, so not every member sees everything.
 - Text recognition (OCR) for scanned files, and tables kept as tables.
-- Finish the three open Ragas scores on a larger sample, and add new documents to the test set that the instructions were never tuned on.
+- Judge all four Ragas scores on every answer instead of a sample, and add new documents to the test set that the instructions were never tuned on.
 
 ## Contact
 
