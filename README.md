@@ -26,17 +26,10 @@ It grows out of [PDF Q&A](https://github.com/G-Ouma/Specialization/tree/main/Aut
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  browser[Web page] -->|HTTPS| api[API<br>FastAPI]
-  api -->|"signs in as ekis_api"| db[("PostgreSQL + pgvector<br>rows, vectors, job queue")]
-  api -->|original files| storage[("Private storage<br>S3-compatible")]
-  api -->|questions, answers, checks| gemini[Gemini]
-  worker[Worker] -->|"signs in as ekis_worker"| db
-  worker --> storage
-  worker -->|passages to vectors| gemini
-  browser -.->|link that works for 5 minutes| storage
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img src="docs/architecture-light.svg" alt="The web page talks to the API. The API and the worker each use Gemini, PostgreSQL and private storage. The API signs in to the database as ekis_api and the worker as ekis_worker. The web page opens original files straight from storage, with a link that works for 5 minutes.">
+</picture>
 
 One database holds everything but the files, so there is no separate vector store, queue or cache to run and keep in step. The free setup runs the worker inside the API.
 
