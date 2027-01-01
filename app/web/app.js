@@ -121,18 +121,30 @@ async function* streamed(response) {
 
 const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
 
+// The eye in a password box shows what was typed, or hides it again.
+function eye(input) {
+  const button = el("button", { type: "button", className: "eye", "aria-label": "Show the password", "aria-pressed": "false", onclick: () => {
+    const shown = input.type === "password";
+    input.type = shown ? "text" : "password";
+    button.setAttribute("aria-pressed", String(shown));
+  } });
+  return button;
+}
+
 function passwordFields(label, isNew) {
-  const box = (text, more) => field(text, more.name, "password", { autocapitalize: "none", spellcheck: "false", ...more });
-  const labels = isNew
+  const box = (text, more) => {
+    const input = el("input", { type: "password", required: true, autocapitalize: "none", spellcheck: "false", ...more });
+    return el("div", { className: "password" }, el("label", {}, text, input), eye(input));
+  };
+  const boxes = isNew
     ? [box(`${label} (at least 10 characters)`, { name: "password", minLength: 10, autocomplete: "new-password" }),
       box("The same password again", { name: "again", autocomplete: "new-password" })]
     : [box(label, { name: "password", autocomplete: "current-password" })];
-  const [first, again] = labels.map((each) => $("input", each));
+  const [first, again] = boxes.map((each) => $("input", each));
   // The browser shows this message itself, and doesn't send the form while there is one.
   const compare = () => again.setCustomValidity(again.value === first.value ? "" : "The two passwords aren't the same.");
   if (again) for (const input of [first, again]) input.addEventListener("input", compare);
-  const show = (event) => labels.forEach((each) => ($("input", each).type = event.target.checked ? "text" : "password"));
-  return [...labels, el("label", { className: "tick" }, el("input", { type: "checkbox", onchange: show }), "Show the password")];
+  return boxes;
 }
 
 // What a form sends. The second password is only for the page to compare.
