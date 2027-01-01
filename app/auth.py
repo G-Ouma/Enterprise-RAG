@@ -241,6 +241,9 @@ def reset_password(body: Reset, db: Db, address: ClientAddress) -> None:
     user = db.scalar(select(User).where(func.lower(User.email) == body.email))
     if not user or not use_code(db, user.id, "reset", body.code):
         raise wrong_code()
+    if password_matches(body.password, user.password_hash):
+        db.rollback()  # keeps the code, for another try with a different password
+        raise ApiError(400, "same_password", "That's the password you already have. Choose a different one.")
     user.password_hash = hash_password(body.password)
     user.email_confirmed_at = user.email_confirmed_at or now()  # the code came by email too
     end_every_session(db, user.id)

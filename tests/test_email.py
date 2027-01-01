@@ -133,6 +133,14 @@ def test_a_short_new_password_is_refused_and_keeps_the_code(api, acme, brevo):
     assert reset(api, acme.email, brevo.last_code()).status_code == 204
 
 
+def test_the_password_you_already_have_is_refused_and_keeps_the_code(api, acme, brevo):
+    ask_reset(api, acme.email)
+    assert error_code(reset(api, acme.email, "AAAA-AAAA", PASSWORD)) == (400, "wrong_code")  # says nothing without the code
+    assert error_code(reset(api, acme.email, brevo.last_code(), PASSWORD)) == (400, "same_password")
+    assert api.get("/v1/documents", headers=acme.headers).status_code == 200  # nobody is signed out
+    assert reset(api, acme.email, brevo.last_code()).status_code == 204
+
+
 def test_a_reset_also_ends_the_wait_after_wrong_passwords(api, acme, brevo):
     for _ in range(11):
         last = login(api, acme.email, "wrong")

@@ -68,7 +68,7 @@ The role is read from the database on every request, so a change or removal coun
 
 ## Passwords and email addresses
 
-- **A forgotten password:** the sign-in page emails an 8-character code, and the code lets you choose a new password. It works once, for 30 minutes, and stops after 5 wrong tries. A reset signs you out everywhere at once.
+- **A forgotten password:** the sign-in page emails an 8-character code, and the code lets you choose a new password, but not the one you already have. It works once, for 30 minutes, and stops after 5 wrong tries. A reset signs you out everywhere at once.
 - **A new account:** whoever creates an organisation gets a code too, and can't ask, upload or invite anyone until they've entered it. People who join with an admin's link need no code, because the admin vouches for them.
 - **Nothing is given away:** the page says the same whether or not an email has an account. The code is sent after the reply, so the time it takes says nothing either.
 - **Codes, not links:** email services pass links through their own servers to count clicks, and a secret shouldn't take that route. Only a keyed hash of a code is stored.
