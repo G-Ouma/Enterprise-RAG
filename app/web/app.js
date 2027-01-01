@@ -46,7 +46,7 @@ function action(run) {
 // Kept for this tab only, and gone when it closes.
 const session = {
   get: () => JSON.parse(sessionStorage.getItem("session") ?? "null"),
-  set: ({ access_token, refresh_token, role }) => sessionStorage.setItem("session", JSON.stringify({ access_token, refresh_token, role })),
+  set: ({ access_token, refresh_token, role, email_confirmed }) => sessionStorage.setItem("session", JSON.stringify({ access_token, refresh_token, role, email_confirmed })),
   clear: () => sessionStorage.removeItem("session"),
 };
 
@@ -89,6 +89,10 @@ async function request(path, options) {
   if (response.ok) return response;
   if (wasSignedIn && !session.get()) showWelcome();
   const { error } = await response.json().catch(() => ({}));
+  if (error?.code === "email_not_confirmed") { // this site began to send email after they signed in
+    session.set({ ...session.get(), email_confirmed: false });
+    showConfirmation();
+  }
   throw new Error(error?.message ?? "The server didn't give a usable reply. Try again in a minute.");
 }
 
@@ -161,8 +165,74 @@ function showWelcome(isNew = false) {
   field(isNew ? "Password (at least 10 characters)" : "Password", "password", "password",
     isNew ? { minLength: 10, autocomplete: "new-password" } : { autocomplete: "current-password" }),
   el("button", { className: "main" }, isNew ? "Create" : "Sign in"),
+  !isNew && el("button", {
+    type: "button", className: "plain", onclick: (event) => showForgotten(event.target.form.elements.email.value),
+  }, "Forgot your password?"),
   el("button", { type: "button", className: "plain", onclick: () => showWelcome(!isNew) },
     isNew ? "I already have an account" : "Create an organisation instead")));
+  $("#welcome").hidden = false;
+}
+
+// The browser may offer to fill in a code, but shouldn't correct its spelling.
+const codeField = () => field("Code from the email", "code", "text", {
+  autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false", maxLength: 50, placeholder: "ABCD-EFGH",
+});
+
+function showForgotten(known = "") {
+  $("#welcome").replaceChildren(el("form", {
+    onsubmit: action(async (form) => {
+      const email = form.elements.email.value.trim();
+      await api("auth/request-password-reset", { method: "POST", body: { email } });
+      showReset(email);
+    }),
+  },
+  el("div", {}, el("h1", {}, "Choose a new password"),
+    el("p", { className: "quiet" }, "We'll send a code to your email address.")),
+  field("Email", "email", "email", { autocomplete: "username", value: known }),
+  el("button", { className: "main" }, "Send the code"),
+  el("button", { type: "button", className: "plain", onclick: () => showWelcome() }, "Back to signing in")));
+}
+
+function showReset(email) {
+  $("#welcome").replaceChildren(el("form", {
+    onsubmit: action(async (form) => {
+      await api("auth/reset-password", { method: "POST", body: { email, ...Object.fromEntries(new FormData(form)) } });
+      showWelcome();
+      $("#welcome [name=email]").value = email;
+      notify("Your password is changed. Sign in with the new one.");
+    }),
+  },
+  el("div", {}, el("h1", {}, "Check your email"),
+    el("p", { className: "quiet" }, `If ${email} has an account, a code is on its way. It can take a minute, and it may be in your spam folder. The code works for 30 minutes.`)),
+  codeField(),
+  field("New password (at least 10 characters)", "password", "password", { minLength: 10, autocomplete: "new-password" }),
+  el("button", { className: "main" }, "Change the password"),
+  el("button", { type: "button", className: "plain", onclick: () => showForgotten(email) }, "Send another code")));
+  $("#welcome [name=code]").focus();
+}
+
+// A new account enters the code from its email first. Everything else waits until then.
+function showConfirmation() {
+  $("#app").hidden = true;
+  $("#welcome").replaceChildren(el("form", {
+    onsubmit: action(async (form) => {
+      await api("auth/confirm-email", { method: "POST", body: Object.fromEntries(new FormData(form)) });
+      session.set({ ...session.get(), email_confirmed: true });
+      route();
+    }),
+  },
+  el("div", {}, el("h1", {}, "Confirm your email"),
+    el("p", { className: "quiet" }, "Enter the code we sent to your email address. It can take a minute, and it may be in your spam folder. It works for 30 minutes, so send another one if yours is older.")),
+  codeField(),
+  el("button", { className: "main" }, "Confirm"),
+  el("button", {
+    type: "button", className: "plain",
+    onclick: action(async () => {
+      await api("auth/request-confirmation", { method: "POST" });
+      notify("Another code is on its way. The last one no longer works.");
+    }),
+  }, "Send another code"),
+  el("button", { type: "button", className: "plain", onclick: action(signOut) }, "Sign out")));
   $("#welcome").hidden = false;
 }
 
@@ -843,6 +913,7 @@ function showRole() {
 async function route() {
   if (invitation()) return showInvitation();
   if (!session.get()) return showWelcome();
+  if (session.get().email_confirmed === false) return showConfirmation();
   $("#app").hidden = false;
   $("#welcome").hidden = true;
   $("#welcome").replaceChildren();
@@ -864,7 +935,7 @@ async function route() {
   }
 }
 
-$("#sign-out").addEventListener("click", action(async () => {
+async function signOut() {
   const { refresh_token } = session.get();
   try {
     await api("auth/logout", { method: "POST", body: { refresh_token } });
@@ -872,6 +943,7 @@ $("#sign-out").addEventListener("click", action(async () => {
     session.clear();
     showWelcome();
   }
-}));
+}
+$("#sign-out").addEventListener("click", action(signOut));
 addEventListener("hashchange", route);
 route();

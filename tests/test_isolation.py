@@ -10,7 +10,7 @@ from app.db import SessionLocal, organisation_session
 from app.models import Base, Document
 from tests.conftest import owner
 
-IDENTITY = {"organisations", "users", "memberships", "refresh_tokens", "invitations"}
+IDENTITY = {"organisations", "users", "memberships", "refresh_tokens", "invitations", "email_codes"}
 NOT_CUSTOMER_DATA = {"eval_runs", "rate_limits", "service_counts", "worker_status"}
 
 
@@ -44,6 +44,7 @@ def test_with_no_organisation_set_nothing_is_visible(acme):
 
 
 def test_the_organisation_does_not_stick_to_a_reused_connection(acme):
+    SessionLocal().get_bind().dispose()  # earlier tests may have left several connections, and this needs the same one
     with organisation_session(acme.org_id) as db:
         db.scalars(select(Document)).all()
         connection_id = db.scalar(text("SELECT pg_backend_pid()"))

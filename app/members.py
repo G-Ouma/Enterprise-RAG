@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth import Admin, Db, Email, Role
+from app.auth import Admin, Db, Email, Role, check_confirmed
 from app.config import INVITATION_DAYS, INVITATIONS_PER_ADMIN
 from app.errors import ApiError
 from app.limits import limit
@@ -102,6 +102,7 @@ def list_members(
 @router.post("", status_code=201)
 def add_member(body: NewMember, member: Admin, db: Db) -> Invited:
     """Invite someone. They join with the token you get back. Inviting them again replaces an unused one."""
+    check_confirmed(member)
     limit("invitation", member.user_id, INVITATIONS_PER_ADMIN)
     user = db.scalar(select(User).where(func.lower(User.email) == body.email).with_for_update())
     if user:

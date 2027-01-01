@@ -25,6 +25,10 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: BREVO_API_KEY  # with EMAIL_FROM, for password resets and checking new accounts; works without both
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
       - key: S3_ENDPOINT_URL
         sync: false
       - key: S3_REGION

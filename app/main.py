@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app import ai, auth, chat, conversations, documents, health, members, search, status, storage, usage, worker
+from app import ai, auth, chat, conversations, documents, health, mail, members, search, status, storage, usage, worker
 from app.config import daily_budget, jwt_secret
 from app.db import SessionLocal, get_db, problem_with_database
 from app.errors import ApiError, add_error_handlers
@@ -23,6 +23,7 @@ async def lifespan(app: FastAPI):
     jwt_secret()  # stop now if it's missing, not at the first sign-in
     daily_budget()
     storage.check_settings()
+    mail.settings()
     ai.client()
     with SessionLocal() as db:
         problem = problem_with_database(db)

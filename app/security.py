@@ -35,15 +35,18 @@ NOBODY = hash_password(secrets.token_hex(16))
 
 
 def make_access_token(org_id: UUID, user_id: UUID) -> str:
-    expires = now() + timedelta(minutes=ACCESS_TOKEN_MINUTES)
-    return jwt.encode({"sub": str(user_id), "org": str(org_id), "exp": expires}, jwt_secret(), ALGORITHM)
+    issued = now()
+    return jwt.encode({
+        "sub": str(user_id), "org": str(org_id), "exp": issued + timedelta(minutes=ACCESS_TOKEN_MINUTES),
+        "iat": issued.timestamp(),  # with fractions of a second, unlike a datetime here
+    }, jwt_secret(), ALGORITHM)
 
 
-def read_access_token(token: str) -> tuple[UUID, UUID] | None:
-    """The organisation and user in a valid token, otherwise None."""
+def read_access_token(token: str) -> tuple[UUID, UUID, datetime] | None:
+    """The organisation and user in a valid token, and when it was issued. Otherwise None."""
     try:
-        claims = jwt.decode(token, jwt_secret(), [ALGORITHM], options={"require": ["sub", "org", "exp"]})
-        return UUID(claims["org"]), UUID(claims["sub"])
+        claims = jwt.decode(token, jwt_secret(), [ALGORITHM], options={"require": ["sub", "org", "exp", "iat"]})
+        return UUID(claims["org"]), UUID(claims["sub"]), datetime.fromtimestamp(claims["iat"], timezone.utc)
     except (jwt.InvalidTokenError, ValueError):
         return None
 
