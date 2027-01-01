@@ -8,7 +8,7 @@ from fastapi import Depends
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.auth import CurrentMember, Editor, Member
+from app.auth import CurrentMember, Editor, Member, check_confirmed
 from app.config import EMBEDDING_PRICE, QUESTIONS_PER_MEMBER, UPLOADS_PER_MEMBER, daily_budget
 from app.db import organisation_session
 from app.limits import limit, too_many
@@ -44,6 +44,7 @@ def check_budget(org_id: UUID) -> None:
 
 
 def may_search(member: CurrentMember) -> Member:
+    check_confirmed(member)
     limit("question", member.user_id, QUESTIONS_PER_MEMBER)
     return member
 
@@ -54,6 +55,7 @@ def may_ask(member: Annotated[Member, Depends(may_search)]) -> Member:
 
 
 def may_upload(member: Editor) -> Member:
+    check_confirmed(member)
     limit("upload", member.user_id, UPLOADS_PER_MEMBER)
     check_budget(member.org_id)
     return member

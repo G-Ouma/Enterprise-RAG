@@ -7,9 +7,13 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+APP_NAME = "Knowledge Intelligence"
+
 ACCESS_TOKEN_MINUTES = 15
 REFRESH_TOKEN_DAYS = 30
 INVITATION_DAYS = 7
+CODE_MINUTES = 30  # how long a code sent by email works
+CODE_TRIES = 5
 MIN_SECRET = 32
 
 # How often something may be done, and within how many seconds
@@ -17,6 +21,9 @@ SIGN_INS_PER_EMAIL = (10, 15 * 60)  # that failed
 SIGN_INS_PER_ADDRESS = (50, 15 * 60)  # more, because a whole office can share one address
 SIGN_UPS_PER_ADDRESS = (10, 60 * 60)
 INVITATIONS_PER_ADMIN = (50, 60 * 60)
+CODES_PER_EMAIL = (5, 60 * 60)
+CODES_PER_ADDRESS = (20, 60 * 60)
+CODE_USES_PER_ADDRESS = (50, 15 * 60)
 QUESTIONS_PER_MEMBER = (10, 60)
 UPLOADS_PER_MEMBER = (100, 60 * 60)
 

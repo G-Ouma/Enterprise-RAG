@@ -34,6 +34,8 @@ class User(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
     email: Mapped[str]
     password_hash: Mapped[str | None]  # empty until an invited person has used their link
+    email_confirmed_at: Mapped[datetime | None]  # when they showed that they read this address's mail
+    signed_out_at: Mapped[datetime | None]  # from every device at once: no token from before this counts
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -328,6 +330,19 @@ class QueryRunChunk(Base):
     rrf_score: Mapped[float | None] = mapped_column(REAL)
     rerank_score: Mapped[float | None] = mapped_column(REAL)
     in_prompt: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class EmailCode(Base):
+    """A code that was sent to someone's email. Only a hash is kept, and a new code replaces the last one."""
+
+    __tablename__ = "email_codes"
+    __table_args__ = (CheckConstraint("purpose IN ('reset', 'confirm')", name="email_codes_purpose_check"),)
+
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    purpose: Mapped[str] = mapped_column(primary_key=True)
+    code_hash: Mapped[str]
+    tries: Mapped[int] = mapped_column(server_default=text("0"))  # wrong ones
+    expires_at: Mapped[datetime]
 
 
 class EvalRun(Base):

@@ -39,7 +39,7 @@ One database holds everything but the files, so there is no separate vector stor
 | `app/web/` | The web page, in plain JavaScript without a build step |
 | `migrations/` | Every change to the tables, with the isolation rules |
 | `evals/` | The test set, its scores and the load test |
-| `tests/` | About 270 tests, on a real PostgreSQL |
+| `tests/` | About 300 tests, on a real PostgreSQL |
 
 ## How organisations are kept apart
 
@@ -52,7 +52,7 @@ One missing filter in one query shouldn't be enough to show a company's files to
 
 `tests/test_isolation.py` tries to break this through the API and in the database. One of its tests fails if a later table is added without a policy.
 
-Organisations, users, memberships, invitations and refresh tokens have no such policy, because sign-in has to read them before the organisation is known. The code guards those.
+Organisations, users, memberships, invitations, refresh tokens and email codes have no such policy, because sign-in has to read them before the organisation is known. The code guards those.
 
 ## Who can do what
 
@@ -62,9 +62,18 @@ Organisations, users, memberships, invitations and refresh tokens have no such p
 | Editor | Also upload, reprocess and delete documents |
 | Admin | Also invite people, change roles, remove members and see the usage |
 
-Whoever creates the organisation is its first admin. On the **Members** page, an admin enters a colleague's email and gets a link to send them. The app sends no email itself. The link works once, within 7 days, and lets that person choose a password. Only a hash of it is kept, and it sits in the part of the address that browsers don't send to servers, so it doesn't end up in a log.
+Whoever creates the organisation is its first admin. On the **Members** page, an admin enters a colleague's email and gets a link to send them. The link works once, within 7 days, and lets that person choose a password. Only a hash of it is kept, and it sits in the part of the address that browsers don't send to servers, so it doesn't end up in a log.
 
 The role is read from the database on every request, so a change or removal counts at once. An organisation always keeps at least one admin. Removing someone deletes their account and conversations, and the documents they uploaded stay. `tests/test_members.py` lists the least role for each endpoint and tries all three on every one. It fails when an endpoint is added without deciding who may use it.
+
+## Passwords and email addresses
+
+- **A forgotten password:** the sign-in page emails an 8-character code, and the code lets you choose a new password. It works once, for 30 minutes, and stops after 5 wrong tries. A reset signs you out everywhere at once.
+- **A new account:** whoever creates an organisation gets a code too, and can't ask, upload or invite anyone until they've entered it. People who join with an admin's link need no code, because the admin vouches for them.
+- **Nothing is given away:** the page says the same whether or not an email has an account. The code is sent after the reply, so the time it takes says nothing either.
+- **Codes, not links:** email services pass links through their own servers to count clicks, and a secret shouldn't take that route. Only a keyed hash of a code is stored.
+
+The emails go through [Brevo](https://www.brevo.com)'s web API, because many free hosts block the ports that email normally uses. Without its two settings the rest of the app works as usual, but nobody can reset a password and new accounts aren't checked.
 
 ## Limits
 
@@ -76,6 +85,8 @@ The role is read from the database on every request, so a change or removal coun
 | Sign-ins from one network address | 50 in 15 minutes |
 | New organisations from one network address | 10 an hour |
 | Invitations | 50 an hour for each admin |
+| Emailed codes | 5 an hour for each email and purpose, and 20 for each network address |
+| Tries of a code from one network address | 50 in 15 minutes |
 | Spending | $1 a day for each organisation, about 1,300 questions |
 
 Past a limit, the reply is a 429 that says when to try again, also in `Retry-After`. The counts are in PostgreSQL, so they survive a restart and hold for several copies of the API together. Set `DAILY_BUDGET_USD` to change the daily amount. It covers answers and the reading of documents, at the prices of Gemini's paid tier, and starts again at midnight UTC. A question's cost is only known afterwards, so the last few of a day can go slightly over. Turning a question into a vector isn't counted, because it costs about $0.000004.
@@ -119,6 +130,10 @@ Admins see the totals on the **Usage** page: how many questions were answered, r
 | `POST /v1/auth/refresh` | Swap a refresh token for a new pair. Using one twice ends every session |
 | `POST /v1/auth/logout` | End this session |
 | `POST /v1/auth/accept-invitation` | Choose a password with the token from an invitation, and sign in |
+| `POST /v1/auth/request-password-reset` | Email a code to this address, if it has an account |
+| `POST /v1/auth/reset-password` | Choose a new password with the code. Ends every session |
+| `POST /v1/auth/request-confirmation` | Email another code to confirm your address |
+| `POST /v1/auth/confirm-email` | Confirm your address with the code |
 | `GET /v1/members` | List members and open invitations, a page at a time. Admins |
 | `POST /v1/members` | Invite an email with a role, and get its token. Again for the same email replaces an unused one. Admins |
 | `PATCH /v1/members/{user_id}` | Change a role. Admins |
@@ -270,6 +285,7 @@ Admins have a **Status** page. It looks at each part for real, at most once a mi
 | Reading uploads | 3 attempts failed within about 3 hours for a reason that isn't the file's, and none has worked since |
 | File storage | It doesn't accept a tiny test file, or 3 requests failed in the same way |
 | Gemini, for searching and for answers | It can't be reached, doesn't accept our key or model, or 3 requests failed in the same way. The daily limit is named as such |
+| Email, if it's set up | The email service can't be reached or doesn't accept our key, or 3 emails failed in the same way |
 
 The test of Gemini asks about the model without asking it anything, so it uses up none of the free requests. The page also shows how many of the organisation's own uploads wait or failed, and why. Of everyone together it shows only percentages.
 
@@ -306,6 +322,11 @@ To try the API itself, open http://localhost:8000/docs: register, press **Author
 
 `render.yaml` sets up a free [Render](https://render.com) service that also does the worker's job. It needs a PostgreSQL database with pgvector and an S3-compatible bucket; [Neon](https://neon.com) has both. A free service sleeps after 15 quiet minutes and takes about a minute to wake.
 
+To send emails, create a free [Brevo](https://www.brevo.com) account, which allows 300 a day, and add two settings on Render:
+
+- `BREVO_API_KEY`: a key from Brevo, under SMTP & API.
+- `EMAIL_FROM`: a sender address that Brevo has verified. With a domain of your own, emails arrive under your name. Brevo [replaces a Gmail address](https://help.brevo.com/hc/en-us/articles/14925263522578-Prepare-for-Gmail-and-Yahoo-s-new-sender-requirements) with one of its own, and then they may land in spam.
+
 ### Tests
 
 The tests need a PostgreSQL server with [pgvector](https://github.com/pgvector/pgvector) 0.8 or later. They empty the database they use, so give them one of their own:
@@ -334,16 +355,14 @@ Python, FastAPI, SQLAlchemy, Alembic and PostgreSQL with pgvector. Gemini makes 
 - Tables in a PDF come out as plain lines of text, without their columns.
 - A large file can take several minutes on Gemini's free tier, which limits each minute's use. The app waits and carries on, and other uploads wait behind it. If the daily limit runs out, press **Try again** after it resets.
 - Chunk sizes use an estimate of Gemini's token count.
-- Each email belongs to one organisation, and nobody checks that a new account's email is really theirs.
+- Each email belongs to one organisation.
 - The alarm can be three hours late, or nine at night, and GitHub sometimes starts such workflows hours late or skips one. The counts it uses are kept for a week.
 - Nobody makes backups by themselves: someone has to run the command. On its free plan, Neon can also take the database back to any moment in the last 6 hours.
-- There is no password reset. An admin can remove someone and invite them again, but that deletes their conversations.
 - Someone who keeps entering wrong passwords for an email also locks its owner out for up to 15 minutes. People who are already signed in don't notice.
 - Every member can read all of the organisation's documents.
 
 ## Improvements I'd make next
 
-- Password reset and email verification, so an account's email is known to be its owner's.
 - Automatic nightly backups instead of running the command by hand.
 - Permissions per document or folder, so not every member sees everything.
 - Text recognition (OCR) for scanned files, and tables kept as tables.

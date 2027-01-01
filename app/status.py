@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app import ai, storage
+from app import ai, mail, storage
 from app.auth import Admin, OrganisationDb
 from app.db import SessionLocal, problem_with_database
 from app.errors import ApiError
@@ -80,7 +80,7 @@ def look_at_everything() -> Look:
         if problem := problem_with_database(db):
             return Look(at=now(), parts=[Part(name="Database", status="problem", detail=problem)])
         parts = [database(db), *worker_and_queue(db)]
-        used = {part: usage(db, part) for part in ("uploads", "storage", "gemini_search", "gemini_answers")}
+        used = {part: usage(db, part) for part in ("uploads", "storage", "gemini_search", "gemini_answers", "email")}
     # Outside the session, because these wait for other services.
     parts += [
         judge("Reading uploads", used["uploads"]),
@@ -91,6 +91,8 @@ def look_at_everything() -> Look:
         judge("Gemini for searching and uploads", used["gemini_search"], gemini),
         judge("Gemini for answers", used["gemini_answers"], gemini),
     ]
+    if mail.is_on():
+        parts.append(judge("Email", used["email"], probe(mail.check_access)))
     return Look(at=now(), parts=parts)
 
 
@@ -159,6 +161,8 @@ def probe(call: Callable[[], object]) -> str | None:
         return "It can't be reached or refuses requests"
     except (ai.AIUnavailable, ai.AIRefused) as error:
         return ai.explain(error)
+    except mail.MailUnavailable as error:
+        return str(error)
     return None
 
 

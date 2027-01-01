@@ -5,17 +5,20 @@ from datetime import timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import mail
 from app.config import (
-    ACCESS_TOKEN_MINUTES, REFRESH_TOKEN_DAYS, SIGN_INS_PER_ADDRESS, SIGN_INS_PER_EMAIL, SIGN_UPS_PER_ADDRESS,
+    ACCESS_TOKEN_MINUTES, CODE_USES_PER_ADDRESS, CODES_PER_ADDRESS, CODES_PER_EMAIL, REFRESH_TOKEN_DAYS,
+    SIGN_INS_PER_ADDRESS, SIGN_INS_PER_EMAIL, SIGN_UPS_PER_ADDRESS,
 )
 from app.db import get_db, organisation_session
+from app.email_codes import send_code, use_code
 from app.errors import ApiError
 from app.limits import ClientAddress, forget, limit
 from app.models import Invitation, Membership, Organisation, RefreshToken, User
@@ -62,6 +65,20 @@ class Acceptance(BaseModel):
     password: NewPassword
 
 
+class ResetRequest(BaseModel):
+    email: Email
+
+
+class Reset(BaseModel):
+    email: Email
+    code: str = Field(max_length=50)
+    password: NewPassword
+
+
+class Confirmation(BaseModel):
+    code: str = Field(max_length=50)
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(max_length=200)
 
@@ -72,6 +89,7 @@ class Tokens(BaseModel):
     token_type: str = "bearer"
     expires_in: int = ACCESS_TOKEN_MINUTES * 60
     role: Role  # so that an app can hide what this person can't do
+    email_confirmed: bool  # false: they can't ask, upload or invite until they've entered the code we sent them
 
 
 class Registered(Tokens):
@@ -84,6 +102,12 @@ class Member:
     org_id: UUID
     user_id: UUID
     role: str
+    email_confirmed: bool = True
+
+
+def is_confirmed(user: User) -> bool:
+    """Without email there's no way to confirm an address, so then everyone counts as confirmed."""
+    return user.email_confirmed_at is not None or not mail.is_on()
 
 
 def issue_tokens(db: Session, membership: Membership) -> Tokens:
@@ -91,19 +115,28 @@ def issue_tokens(db: Session, membership: Membership) -> Tokens:
     refresh = secrets.token_urlsafe(32)
     expires = now() + timedelta(days=REFRESH_TOKEN_DAYS)
     db.add(RefreshToken(token_hash=token_hash(refresh), org_id=org_id, user_id=user_id, expires_at=expires))
-    return Tokens(access_token=make_access_token(org_id, user_id), refresh_token=refresh, role=membership.role)
+    return Tokens(
+        access_token=make_access_token(org_id, user_id), refresh_token=refresh, role=membership.role,
+        email_confirmed=is_confirmed(db.get(User, user_id)),
+    )
 
 
 def current_member(
     request: Request, db: Db, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]
 ) -> Member:
-    found = read_access_token(credentials.credentials) if credentials else None
-    # The role comes from the database, so removing or changing a member takes effect at once.
-    membership = db.get(Membership, found) if found else None
+    member = None
+    if found := read_access_token(credentials.credentials) if credentials else None:
+        org_id, user_id, issued = found
+        # The role comes from the database, so removing or changing a member takes effect at once.
+        row = db.execute(
+            select(Membership.role, User).join(User, User.id == Membership.user_id)
+            .where(Membership.org_id == org_id, Membership.user_id == user_id)
+        ).first()
+        if row and not (row.User.signed_out_at and issued < row.User.signed_out_at):
+            member = Member(org_id, user_id, row.role, is_confirmed(row.User))
     db.commit()  # give the connection back before the request opens its own session
-    if not membership:
+    if not member:
         raise ApiError(401, "not_signed_in", "Sign in to continue.")
-    member = Member(membership.org_id, membership.user_id, membership.role)
     request.state.member = member  # for the request log
     return member
 
@@ -114,6 +147,11 @@ CurrentMember = Annotated[Member, Depends(current_member)]
 def get_organisation_db(member: CurrentMember) -> Iterator[Session]:
     with organisation_session(member.org_id) as db:
         yield db
+
+
+def check_confirmed(member: Member) -> None:
+    if not member.email_confirmed:
+        raise ApiError(403, "email_not_confirmed", "Confirm your email address first, with the code we sent you.")
 
 
 def editor_only(member: CurrentMember) -> Member:
@@ -136,7 +174,7 @@ OrganisationDb = Annotated[Session, Depends(get_organisation_db)]
 
 
 @router.post("/register", status_code=201)
-def register(body: Registration, db: Db, address: ClientAddress) -> Registered:
+def register(body: Registration, db: Db, address: ClientAddress, later: BackgroundTasks) -> Registered:
     limit("sign-up address", address, SIGN_UPS_PER_ADDRESS)
     organisation = Organisation(name=body.organisation_name)
     user = User(email=body.email, password_hash=hash_password(body.password))
@@ -150,6 +188,8 @@ def register(body: Registration, db: Db, address: ClientAddress) -> Registered:
     db.flush()
     tokens = issue_tokens(db, membership)
     db.commit()
+    if mail.is_on():
+        later.add_task(send_code, body.email, "confirm")
     return Registered(**tokens.model_dump(), organisation_id=organisation.id, user_id=user.id)
 
 
@@ -182,9 +222,69 @@ def accept_invitation(body: Acceptance, db: Db) -> Tokens:
     if user.email.lower() != body.email:
         raise ApiError(400, "wrong_email", "This link was made for another email address. Enter the one your admin used.")
     user.password_hash = hash_password(body.password)
+    user.email_confirmed_at = now()  # their admin gave them the link, and so vouches for them
     tokens = issue_tokens(db, db.get(Membership, (invitation.org_id, invitation.user_id)))
     db.commit()
     return tokens
+
+
+@router.post("/request-password-reset", status_code=202)
+def request_password_reset(body: ResetRequest, address: ClientAddress, later: BackgroundTasks) -> None:
+    """Email a code to whoever has this account. The reply is the same when nobody has."""
+    send_later(later, body.email, "reset", address)
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(body: Reset, db: Db, address: ClientAddress) -> None:
+    """Choose a new password with the code. Every session ends, so sign in again afterwards."""
+    limit("code address", address, CODE_USES_PER_ADDRESS)
+    user = db.scalar(select(User).where(func.lower(User.email) == body.email))
+    if not user or not use_code(db, user.id, "reset", body.code):
+        raise wrong_code()
+    user.password_hash = hash_password(body.password)
+    user.email_confirmed_at = user.email_confirmed_at or now()  # the code came by email too
+    end_every_session(db, user.id)
+    db.commit()
+    forget("sign-in", body.email)
+
+
+@router.post("/request-confirmation", status_code=202)
+def request_confirmation(member: CurrentMember, db: Db, address: ClientAddress, later: BackgroundTasks) -> None:
+    """Email another code to confirm your address."""
+    if not member.email_confirmed:
+        send_later(later, db.get(User, member.user_id).email.lower(), "confirm", address)
+
+
+@router.post("/confirm-email", status_code=204)
+def confirm_email(body: Confirmation, member: CurrentMember, db: Db, address: ClientAddress) -> None:
+    if member.email_confirmed:
+        return
+    limit("code address", address, CODE_USES_PER_ADDRESS)
+    if not use_code(db, member.user_id, "confirm", body.code):
+        raise wrong_code()
+    db.get(User, member.user_id).email_confirmed_at = now()
+    db.commit()
+
+
+def send_later(later: BackgroundTasks, email: str, purpose: str, address: str) -> None:
+    if not mail.is_on():
+        raise ApiError(503, "email_off", "This site can't send email yet. Ask whoever runs it for help.")
+    limit("code sent address", address, CODES_PER_ADDRESS)
+    limit(f"{purpose} code sent", email, CODES_PER_EMAIL)
+    later.add_task(send_code, email, purpose)
+
+
+def wrong_code() -> ApiError:
+    return ApiError(400, "wrong_code", "That code is wrong or no longer works. Check it, or ask for a new one.")
+
+
+def end_every_session(db: Session, user_id: UUID) -> None:
+    """The caller commits. Access tokens that are out already stop working too."""
+    db.execute(update(User).where(User.id == user_id).values(signed_out_at=now()))
+    db.execute(
+        update(RefreshToken).where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now())
+    )
 
 
 @router.post("/refresh")
@@ -192,15 +292,8 @@ def refresh(body: RefreshRequest, db: Db) -> Tokens:
     """Swap a refresh token for a new pair. Each one works once."""
     saved = db.get(RefreshToken, token_hash(body.refresh_token), with_for_update=True)
     if saved and saved.revoked_at:
-        # A used token coming back means someone has a copy, so every session of this member ends.
-        db.execute(
-            update(RefreshToken)
-            .where(
-                RefreshToken.org_id == saved.org_id, RefreshToken.user_id == saved.user_id,
-                RefreshToken.revoked_at.is_(None),
-            )
-            .values(revoked_at=now())
-        )
+        # A used token coming back means someone has a copy.
+        end_every_session(db, saved.user_id)
         db.commit()
     if not saved or saved.revoked_at or saved.expires_at < now():
         raise ApiError(401, "invalid_refresh_token", "Sign in again to continue.")

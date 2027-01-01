@@ -29,7 +29,7 @@ os.environ.update(
     OWNER_DATABASE_URL=OWNER, DATABASE_URL=as_role("ekis_api"), WORKER_DATABASE_URL=as_role("ekis_worker"),
     JWT_SECRET="only-for-tests-" * 4, GEMINI_API_KEY="only-for-tests",
     S3_ENDPOINT_URL=f"http://localhost:{port}", S3_PUBLIC_URL="", S3_REGION="us-east-1", S3_BUCKET="test-files",
-    S3_ACCESS_KEY_ID="test", S3_SECRET_ACCESS_KEY="test",
+    S3_ACCESS_KEY_ID="test", S3_SECRET_ACCESS_KEY="test", BREVO_API_KEY="", EMAIL_FROM="",
 )
 
 from alembic import command  # noqa: E402

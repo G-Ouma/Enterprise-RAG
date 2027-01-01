@@ -56,7 +56,7 @@ def test_wrong_email_and_wrong_password_look_the_same(api, acme):
 
 
 def forged(acme, secret="another-secret-" * 4, algorithm="HS256", **change):
-    claims = {"sub": acme.user_id, "org": acme.org_id, "exp": security.now() + timedelta(hours=1)} | change
+    claims = {"sub": acme.user_id, "org": acme.org_id, "exp": security.now() + timedelta(hours=1), "iat": security.now()} | change
     return jwt.encode({k: v for k, v in claims.items() if v is not None}, secret, algorithm)
 
 

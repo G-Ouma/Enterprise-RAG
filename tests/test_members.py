@@ -21,6 +21,10 @@ LEAST_ROLE = {
     "POST /v1/auth/login": None,
     "POST /v1/auth/refresh": None,
     "POST /v1/auth/accept-invitation": None,
+    "POST /v1/auth/request-password-reset": None,
+    "POST /v1/auth/reset-password": None,
+    "POST /v1/auth/request-confirmation": "viewer",
+    "POST /v1/auth/confirm-email": "viewer",
     "POST /v1/auth/logout": "viewer",
     "GET /v1/members": "admin",
     "POST /v1/members": "admin",
@@ -63,7 +67,7 @@ def test_only_people_with_the_role_get_in(api, acme, gemini, endpoint):
         if ROLES.index(role) < ROLES.index(LEAST_ROLE[endpoint]):
             assert status == 403, role
         else:
-            assert status in (200, 422), role
+            assert status in (200, 202, 422), role
 
 
 # --- Joining ---
