@@ -19,6 +19,10 @@ class MailUnavailable(Exception):
     """The message never holds an address, because it's logged and shown on the Status page."""
 
 
+class NotAllowed(MailUnavailable):
+    """The key works, but not for this."""
+
+
 def settings() -> tuple[str, str] | None:
     """The key and the address that emails come from, or None when this site sends no email."""
     key, sender = (os.getenv(name, "").strip() for name in ("BREVO_API_KEY", "EMAIL_FROM"))
@@ -43,6 +47,8 @@ def call(method: str, path: str, **more) -> None:
         raise MailUnavailable("The email service can't be reached") from error
     if reply.status_code == 401:
         raise MailUnavailable("The email service doesn't accept our key")
+    if reply.status_code == 403:
+        raise NotAllowed("The email service doesn't let our key do this")
     if reply.status_code == 429:
         raise MailUnavailable("The email service says we ask too often")
     if not reply.is_success:
@@ -50,7 +56,10 @@ def call(method: str, path: str, **more) -> None:
 
 
 def check_access() -> None:
-    call("GET", "account")
+    try:
+        call("GET", "account")
+    except NotAllowed:
+        pass  # a key that may only send emails is the safer choice
 
 
 def send(to: str, subject: str, text: str) -> bool:

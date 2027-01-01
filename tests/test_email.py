@@ -248,6 +248,14 @@ def test_a_failure_shows_on_the_status_page_but_not_to_the_visitor(api, acme, br
     assert part.status == "problem" and reason in part.detail and part.failed_share == 1
 
 
+def test_a_key_that_may_only_send_is_fine_until_sending_fails(api, acme, brevo, gemini):
+    brevo.status = 403  # for everything: first only the Status page asks
+    assert look_again()["Email"].status == "ok"
+    for _ in range(3):
+        ask_reset(api, acme.email)
+    assert look_again()["Email"].detail == "The email service doesn't let our key do this"
+
+
 def test_the_status_page_leaves_email_out_when_it_is_off(api, gemini):
     assert "Email" not in look_again()
 
