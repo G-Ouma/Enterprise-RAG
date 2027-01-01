@@ -37,6 +37,13 @@ button:disabled { opacity: .55; cursor: default; }
 
 .welcome { min-height: 100vh; display: grid; place-items: center; padding: 1rem; }
 .welcome form { display: grid; gap: 1rem; width: min(23rem, 100%); }
+.password { position: relative; }
+.password input { padding-right: 3rem; }
+.password input::-ms-reveal { display: none; } /* Edge's own eye */
+.eye { position: absolute; right: 1px; bottom: 1px; width: 2.75rem; height: calc(2.55rem - 2px); padding: 0; border: 0; background: none; color: var(--quiet); }
+.eye:hover { color: var(--ink); }
+.eye::before { content: ""; display: block; height: 1.3rem; background: currentColor; mask: url("eye.svg") center / contain no-repeat; }
+.eye[aria-pressed=true]::before { mask-image: url("eye-off.svg"); }
 
 header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; padding: .75rem clamp(1rem, 4vw, 3rem);
          border-bottom: 1px solid var(--line); }

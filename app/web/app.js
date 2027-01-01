@@ -121,6 +121,38 @@ async function* streamed(response) {
 
 const field = (label, name, type, more) => el("label", {}, label, el("input", { name, type, required: true, ...more }));
 
+// The eye in a password box shows what was typed, or hides it again.
+function eye(input) {
+  const button = el("button", { type: "button", className: "eye", "aria-label": "Show the password", "aria-pressed": "false", onclick: () => {
+    const shown = input.type === "password";
+    input.type = shown ? "text" : "password";
+    button.setAttribute("aria-pressed", String(shown));
+  } });
+  return button;
+}
+
+function passwordFields(label, isNew) {
+  const box = (text, more) => {
+    const input = el("input", { type: "password", required: true, autocapitalize: "none", spellcheck: "false", ...more });
+    return el("div", { className: "password" }, el("label", {}, text, input), eye(input));
+  };
+  const boxes = isNew
+    ? [box(`${label} (at least 10 characters)`, { name: "password", minLength: 10, autocomplete: "new-password" }),
+      box("The same password again", { name: "again", autocomplete: "new-password" })]
+    : [box(label, { name: "password", autocomplete: "current-password" })];
+  const [first, again] = boxes.map((each) => $("input", each));
+  // The browser shows this message itself, and doesn't send the form while there is one.
+  const compare = () => again.setCustomValidity(again.value === first.value ? "" : "The two passwords aren't the same.");
+  if (again) for (const input of [first, again]) input.addEventListener("input", compare);
+  return boxes;
+}
+
+// What a form sends. The second password is only for the page to compare.
+function filledIn(form) {
+  const { again, ...values } = Object.fromEntries(new FormData(form));
+  return values;
+}
+
 // An admin's invitation link ends in #join=<token>. That part of an address is never sent to a server.
 const invitation = () => location.hash.startsWith("#join=") && location.hash.slice("#join=".length);
 
@@ -128,7 +160,7 @@ function showInvitation() {
   $("#app").hidden = true;
   $("#welcome").replaceChildren(el("form", {
     onsubmit: action(async (form) => {
-      const body = { token: invitation(), ...Object.fromEntries(new FormData(form)) };
+      const body = { token: invitation(), ...filledIn(form) };
       const joined = await api("auth/accept-invitation", { method: "POST", body });
       clearTimeout(refresh);
       startOver(); // someone else may have been signed in here
@@ -141,7 +173,7 @@ function showInvitation() {
   el("div", {}, el("h1", {}, "You've been invited"),
     el("p", { className: "quiet" }, "Choose a password to ask questions about your organisation's documents.")),
   field("Email your invitation was made for", "email", "email", { autocomplete: "username" }),
-  field("Password (at least 10 characters)", "password", "password", { minLength: 10, autocomplete: "new-password" }),
+  passwordFields("Password", true),
   el("button", { className: "main" }, "Join"),
   el("button", { type: "button", className: "plain", onclick: () => (location.hash = "ask") }, "I already have an account")));
   $("#welcome").hidden = false;
@@ -154,7 +186,7 @@ function showWelcome(isNew = false) {
   $("#app").hidden = true;
   $("#welcome").replaceChildren(el("form", {
     onsubmit: action(async (form) => {
-      session.set(await api(isNew ? "auth/register" : "auth/login", { method: "POST", body: Object.fromEntries(new FormData(form)) }));
+      session.set(await api(isNew ? "auth/register" : "auth/login", { method: "POST", body: filledIn(form) }));
       route();
     }),
   },
@@ -162,8 +194,7 @@ function showWelcome(isNew = false) {
     el("p", { className: "quiet" }, "Ask questions about your organisation's documents, and see where each answer comes from.")),
   isNew && field("Organisation name", "organisation_name", "text", { maxLength: 100, autocomplete: "organization" }),
   field("Email", "email", "email", { autocomplete: "username" }),
-  field(isNew ? "Password (at least 10 characters)" : "Password", "password", "password",
-    isNew ? { minLength: 10, autocomplete: "new-password" } : { autocomplete: "current-password" }),
+  passwordFields("Password", isNew),
   el("button", { className: "main" }, isNew ? "Create" : "Sign in"),
   !isNew && el("button", {
     type: "button", className: "plain", onclick: (event) => showForgotten(event.target.form.elements.email.value),
@@ -196,7 +227,7 @@ function showForgotten(known = "") {
 function showReset(email) {
   $("#welcome").replaceChildren(el("form", {
     onsubmit: action(async (form) => {
-      await api("auth/reset-password", { method: "POST", body: { email, ...Object.fromEntries(new FormData(form)) } });
+      await api("auth/reset-password", { method: "POST", body: { email, ...filledIn(form) } });
       showWelcome();
       $("#welcome [name=email]").value = email;
       notify("Your password is changed. Sign in with the new one.");
@@ -205,7 +236,7 @@ function showReset(email) {
   el("div", {}, el("h1", {}, "Check your email"),
     el("p", { className: "quiet" }, `If ${email} has an account, a code is on its way. It can take a minute, and it may be in your spam folder. The code works for 30 minutes.`)),
   codeField(),
-  field("New password (at least 10 characters)", "password", "password", { minLength: 10, autocomplete: "new-password" }),
+  passwordFields("New password", true),
   el("button", { className: "main" }, "Change the password"),
   el("button", { type: "button", className: "plain", onclick: () => showForgotten(email) }, "Send another code")));
   $("#welcome [name=code]").focus();
